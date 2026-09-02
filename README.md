@@ -38,6 +38,17 @@ irm "https://itsnileshhere.pages.dev/wid" | iex
 
 Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
 
+
+### Option 3: Other
+<details>
+<summary><b>Looking for the EXE version?</b></summary>
+
+Need an exe version: [Check here](https://itsnileshhere.pages.dev/wid-exe)
+
+> [!CAUTION]
+> This version will probably not get updated in the future. So use it with caution.
+</details>
+
 #### Command Line Arguments
 
 ```powershell

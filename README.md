@@ -57,6 +57,7 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 -OnedriveRemove "yes"       # Remove OneDrive completely [Default: yes]
 -AIRemove "yes"             # Remove AI Components [Default: yes]
 -TPMBypass "no"             # Bypass TPM & hardware checks [Default: no]
+-DisableDeviceEncryption "yes" # Prevent automatic Device Encryption [Default: yes; does not decrypt existing drives]
 -UserFoldersEnable "yes"    # Enable user folders in Explorer [Default: yes]
 -DriverIntegrate "no"       # Integrate drivers from the Drivers folder [Default: no]
 -ESDConvert "no"            # Compress ISO using ESD compression [Default: no]
@@ -71,6 +72,9 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 
 # Customize specific options:
 .\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -TPMBypass yes
+
+# Allow Windows to use its default automatic Device Encryption behavior:
+.\isoDebloaterScript.ps1 -DisableDeviceEncryption no
 
 # Create minimal Windows installation:
 .\isoDebloaterScript.ps1 -AppxRemove yes -CapabilitiesRemove yes -OnedriveRemove yes -AIRemove yes -ESDConvert yes

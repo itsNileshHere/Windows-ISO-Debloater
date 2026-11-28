@@ -14,6 +14,7 @@ param(
     [ValidateSet("yes", "no")]$OnedriveRemove = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
+    [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
     [ValidateSet("yes", "no")]$UserFoldersEnable = "",
     [ValidateSet("yes", "no")]$DriverIntegrate = "",
     [ValidateSet("yes", "no")]$ESDConvert = "",
@@ -888,6 +889,7 @@ $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $tr
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Recommended: Removes optional Windows features"
 $DoOnedriveRemove = Get-ParameterValue -ParameterValue $OnedriveRemove -DefaultValue $true -Question "Remove OneDrive?" -Description "Optional: Completely removes OneDrive"
 $DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass TPM check?" -Description "Only if needed for older hardware"
+$DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEncryption -DefaultValue $true -Question "Prevent automatic Device Encryption?" -Description "Default: Yes. Does not decrypt already-encrypted drives."
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
@@ -1303,11 +1305,16 @@ reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t RE
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable Bitlocker
-Write-Host -NoNewline ("  Disabling Bitlocker Encryption".PadRight($statusColumn))
-Write-Log -msg "Disabling Bitlocker Encryption"
-reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+# Prevent automatic Device Encryption when explicitly selected in the main menu.
+if ($DoDisableDeviceEncryption) {
+    Write-Host -NoNewline ("  Preventing automatic Device Encryption".PadRight($statusColumn))
+    Write-Log -msg "Preventing automatic Device Encryption"
+    reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host "[DONE]" -ForegroundColor Green
+}
+else {
+    Write-Log -msg "Automatic Device Encryption policy was not modified"
+}
 
 # Disable OneDrive Stuffs
 Write-Host -NoNewline ("  Removing OneDrive Junks".PadRight($statusColumn))

@@ -89,8 +89,12 @@ Start-Sleep -Milliseconds 800
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
 $scriptDirectory = "$PSScriptRoot"
-$logFilePath = Join-Path -Path $scriptDirectory -ChildPath 'script_log.txt'         # Log File Path
-$transcript = "$env:TEMP\transcript_$(Get-Random).txt"                              # Start Transcript
+
+# Temporary workspace
+$script:WorkRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
+$logFilePath = Join-Path -Path $scriptDirectory -ChildPath 'script_log.txt'
+$transcript = "$env:TEMP\transcript_$(Get-Random).txt"
+
 Start-Transcript $transcript -Append -ErrorAction SilentlyContinue 2>&1 | Out-Null
 
 # Get system information
@@ -177,9 +181,11 @@ function Get-ParameterValue {
 
 # Cleanup Function
 function Remove-TempFiles {
-    Remove-Item -Path $destinationPath -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path $installMountDir -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$env:SystemDrive\WIDTemp" -Recurse -Force 2>&1 | Write-Log
+    # Remove temporary workspace
+    if (Test-Path -LiteralPath $script:WorkRoot) {
+        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force 2>&1 | Write-Log
+    }
+
     Stop-Transcript 2>&1 | Write-Log
     $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
     Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
@@ -438,14 +444,20 @@ else {
     Exit
 }
 
-$sourceDrive = "${sourceDriveLetter}:\"                             # Source Drive of ISO
-$destinationPath = "$env:SystemDrive\WIDTemp\winlite"               # Destination Path
-$installMountDir = "$env:SystemDrive\WIDTemp\mountdir\installWIM"   # Mount Directory
+$sourceDrive = "${sourceDriveLetter}:\"
+$destinationPath = Join-Path -Path $script:WorkRoot -ChildPath 'winlite'
+$installMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\installWIM'
 
 # Copy Files
 Write-Host "`nCopying files from " -NoNewline; Write-Host "`"$sourceDrive`"" -ForegroundColor Yellow -NoNewline; Write-Host " to " -NoNewline; Write-Host "`"$destinationPath`"" -ForegroundColor Yellow; Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
 try {
-    if (-not (Test-Path $destinationPath)) { New-Item -ItemType Directory -Path $destinationPath -Force -EA Stop | Out-Null }
+    # Create temporary workspace
+    New-Item -ItemType Directory -Path $script:WorkRoot -Force -EA Stop | Out-Null
+
+    # Create ISO working directory
+    if (-not (Test-Path -LiteralPath $destinationPath)) {
+        New-Item -ItemType Directory -Path $destinationPath -Force -EA Stop | Out-Null
+    }
     Write-Log -msg "Starting file copy operation..."
 
     # Using Robocopy to copy files
@@ -1329,7 +1341,7 @@ if ($DoTPMBypass) {
     try {
         $ProgressPreference = 'SilentlyContinue'
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-        $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
+        $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
         New-Item -ItemType Directory -Path $bootMountDir 2>&1 | Write-Log
         Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
 
@@ -1422,9 +1434,9 @@ if ($DoDriverIntegrate) {
 
     Test-InternetConnection | Out-Null
 
-    $driverTempPath = "$env:SystemDrive\WIDTemp\drivers"
-    $driverZipPath = "$driverTempPath\drivers.zip"
-    $driverExtractPath = "$driverTempPath\extracted"
+    $driverTempPath = Join-Path -Path $script:WorkRoot -ChildPath 'drivers'
+    $driverZipPath = Join-Path -Path $driverTempPath -ChildPath 'drivers.zip'
+    $driverExtractPath = Join-Path -Path $driverTempPath -ChildPath 'extracted'
     $DriverURL = "https://github.com/itsNileshHere/Windows-ISO-Debloater/archive/refs/heads/main.zip"
 
     try {
@@ -1484,7 +1496,7 @@ if ($DoDriverIntegrate) {
         # Add drivers to boot.wim
         Write-Host "  - Adding drivers to boot.wim..." -ForegroundColor DarkGray
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-        $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
+        $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
 
         # Mount boot.wim, Add drivers, and unmount

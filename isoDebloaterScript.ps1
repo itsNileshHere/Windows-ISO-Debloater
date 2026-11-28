@@ -948,29 +948,6 @@ function Enable-Privilege {
 }
 Enable-Privilege SeTakeOwnershipPrivilege | Out-Null
 
-# Remove OneDrive
-if ($DoOnedriveRemove) {
-    Write-Host ("`n[INFO] Removing OneDrive...") -ForegroundColor Cyan
-    Write-Log -msg "Defining OneDrive Setup file paths"
-    # $oneDriveSetupPath1 = Join-Path -Path $installMountDir -ChildPath 'Windows\System32\OneDriveSetup.exe'
-    $oneDriveSetupPath2 = Join-Path -Path $installMountDir -ChildPath 'Windows\SysWOW64\OneDriveSetup.exe'
-    # $oneDriveSetupPath3 = (Join-Path -Path $installMountDir -ChildPath 'Windows\WinSxS\*microsoft-windows-onedrive-setup*\OneDriveSetup.exe' | Get-Item -ErrorAction SilentlyContinue).FullName
-    # $oneDriveSetupPath4 = (Get-ChildItem "$installMountDir\Windows\WinSxS\amd64_microsoft-windows-onedrive-setup*" -Directory).FullName
-    $oneDriveShortcut = Join-Path -Path $installMountDir -ChildPath 'Users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\OneDrive.lnk'
-
-    Write-Log -msg "Removing OneDrive"
-    # Set-OwnAndRemove -Path $oneDriveSetupPath1 | Out-Null
-    Set-OwnAndRemove -Path $oneDriveSetupPath2 | Out-Null
-    # $oneDriveSetupPath3 | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
-    # $oneDriveSetupPath4 | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
-    Set-OwnAndRemove -Path $oneDriveShortcut | Out-Null
-
-    Write-Host ("[OK] OneDrive Removed") -ForegroundColor Green
-    Write-Log -msg "OneDrive removed successfully"
-} else {
-    Write-Log -msg "OneDrive removal skipped"
-}
-
 # Remove AI components
 if ($buildNumber -ge 22000) {
     if ($DoAIRemove) {
@@ -1079,9 +1056,6 @@ if ($buildNumber -ge 22000) {
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /t REG_SZ /d "Ask Copilot" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "IsCopilotAvailable" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "CopilotDisabledReason" /t REG_SZ /d "FeatureIsDisabled" /f 2>&1 | Write-Log
-            # Remove AI Tasks
-            reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\WindowsAI" /f 2>&1 | Write-Log
-            Set-OwnAndRemove -Path "$installMountDir\Windows\System32\Tasks\Microsoft\Windows\WindowsAI" | Out-Null
             # Disable Recall on first logon
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "DisableRecall" /t REG_SZ /d "dism.exe /online /disable-feature /FeatureName:recall" /f 2>&1 | Write-Log
         }
@@ -1337,8 +1311,6 @@ if ($DoTPMBypass) {
 
     # Remove appraiserres.dll and replace with blank file
     $apprdllPath = Join-Path -Path $destinationPath -ChildPath "sources\appraiserres.dll"
-    Set-OwnAndRemove -Path "$apprdllPath" | Out-Null
-    New-Item -Path $apprdllPath -ItemType File -Force 2>&1 | Write-Log
     try {
         $ProgressPreference = 'SilentlyContinue'
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"

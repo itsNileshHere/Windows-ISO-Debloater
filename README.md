@@ -55,7 +55,6 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 -AppxRemove "yes"           # Remove Microsoft Store apps [Default: yes]
 -CapabilitiesRemove "yes"   # Remove optional Windows features [Default: yes]
 -OnedriveRemove "yes"       # Remove OneDrive completely [Default: yes]
--EDGERemove "yes"           # Remove Microsoft Edge browser [Default: yes]
 -AIRemove "yes"             # Remove AI Components [Default: yes]
 -TPMBypass "no"             # Bypass TPM & hardware checks [Default: no]
 -UserFoldersEnable "yes"    # Enable user folders in Explorer [Default: yes]
@@ -71,10 +70,10 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 .\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\path\to\windows.iso" -winEdition "Windows 11 Pro" -outputISO "Win11Debloat.iso"
 
 # Customize specific options:
-.\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -EDGERemove no -TPMBypass yes
+.\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -TPMBypass yes
 
 # Create minimal Windows installation:
-.\isoDebloaterScript.ps1 -AppxRemove yes -CapabilitiesRemove yes -OnedriveRemove yes -EDGERemove yes -AIRemove yes -ESDConvert yes
+.\isoDebloaterScript.ps1 -AppxRemove yes -CapabilitiesRemove yes -OnedriveRemove yes -AIRemove yes -ESDConvert yes
 
 # Integrate Intel RAID/VMD drivers:
 .\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -DriverIntegrate yes
@@ -155,7 +154,8 @@ To use this method:
 The script can remove various components based on preferences, including:
 
 - **Pre-installed Bloats**: Candy Crush, Disney+, Spotify, TikTok, etc.
-- **Microsoft Apps**: OneDrive, Skype, Teams, Office installers, Edge (optional)
+- **Microsoft Apps**: OneDrive, Skype, Teams, Office installers
+- **Preserved Components**: Microsoft Edge, Edge Update and WebView2 Runtime
 - **System Components**: Windows Media Player, Windows Fax and Scan, etc.
 - **Features**: Telemetry services, unnecessary language packs, etc.
 

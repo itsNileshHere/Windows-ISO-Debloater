@@ -89,10 +89,17 @@ $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
 $scriptDirectory = "$PSScriptRoot"
 
-# Temporary workspace
-$script:WorkRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
-$logFilePath = Join-Path -Path $scriptDirectory -ChildPath 'script_log.txt'
-$transcript = "$env:TEMP\transcript_$(Get-Random).txt"
+# Temporary workspace and logs
+$script:WIDRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
+$script:WorkRoot = Join-Path -Path $script:WIDRoot -ChildPath 'Work'
+$script:LogRoot = Join-Path -Path $script:WIDRoot -ChildPath 'Logs'
+
+New-Item -ItemType Directory -Path $script:LogRoot -Force -ErrorAction Stop |
+    Out-Null
+
+$runId = "$(Get-Date -Format 'yyyyMMdd_HHmmss')_$([guid]::NewGuid().ToString('N'))"
+$logFilePath = Join-Path -Path $script:LogRoot -ChildPath "script_log_$runId.txt"
+$transcript = Join-Path -Path $script:LogRoot -ChildPath "transcript_$runId.txt"
 
 Start-Transcript $transcript -Append -ErrorAction SilentlyContinue 2>&1 | Out-Null
 
@@ -531,8 +538,12 @@ function Get-ImageIndex {
 }
 
 # Oscdimg Path
-$OscdimgPath = "$env:SystemDrive\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg"
-$Oscdimg = Join-Path -Path $OscdimgPath -ChildPath 'oscdimg.exe'
+$Oscdimg = Join-Path -Path $script:WorkRoot -ChildPath 'Tools\oscdimg.exe'
+$installedOscdimg = Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
+if (Test-Path -LiteralPath $installedOscdimg) {
+    $Oscdimg = $installedOscdimg
+}
+$OscdimgPath = Split-Path -Path $Oscdimg -Parent
 
 # Autounattend.xml Path
 $autounattendXmlPath = Join-Path -Path $scriptDirectory -ChildPath "Autounattend.xml"
@@ -1623,7 +1634,7 @@ if ($DoUseOscdimg) {
 
         # Downloading Oscdimg.exe
         # Courtesy: https://github.com/p0w3rsh3ll/ADK
-        $ADKfolder = "$scriptDirectory\ADKDownload"
+        $ADKfolder = Join-Path -Path $script:WorkRoot -ChildPath 'ADKDownload'
         $CabFileName = "5d984200acbde182fd99cbfbe9bad133.cab"
         $ExtractedFileName = "fil720cc132fbb53f3bed2e525eb77bdbc1"
 

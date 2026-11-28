@@ -289,13 +289,72 @@ function Initialize-WorkDirectory {
 }
 
 
-# Function to invoke DISM commands if powershell fails
+# Run a PowerShell DISM cmdlet and fall back to native DISM when needed.
+# A failed fallback is terminating so the caller cannot continue with an incomplete operation.
 function Invoke-DismFailsafe {
-    param([scriptblock]$PS, [scriptblock]$Dism)
-    if ($useDISM -ieq "yes") {
-        & $Dism 2>&1 | Write-Log
-    } else {
-        try { & $PS 2>&1 | Write-Log } catch { & $Dism 2>&1 | Write-Log }
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock]$PS,
+
+        [Parameter(Mandatory)]
+        [scriptblock]$Dism
+    )
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    $powerShellFailure = $null
+
+    if ($useDISM -ine "yes") {
+        try {
+            $ErrorActionPreference = 'Stop'
+
+            $powerShellOutput = @(& $PS 2>&1)
+            if ($powerShellOutput.Count -gt 0) {
+                $powerShellOutput | Write-Log
+            }
+
+            return
+        }
+        catch {
+            $powerShellFailure = $_
+            Write-Log -msg "PowerShell DISM cmdlet failed; attempting native DISM fallback: $($_.Exception.Message)"
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+    }
+
+    try {
+        $ErrorActionPreference = 'Stop'
+
+        $dismOutput = @(& $Dism 2>&1)
+        $dismExitCode = $LASTEXITCODE
+
+        if ($dismOutput.Count -gt 0) {
+            $dismOutput | Write-Log
+        }
+
+        # DISM exit code 3010 means success; a restart is required.
+        if ($dismExitCode -notin @(0, 3010)) {
+            throw "DISM exited with code $dismExitCode."
+        }
+
+        if ($dismExitCode -eq 3010) {
+            Write-Log -msg "DISM completed successfully; restart is required (exit code 3010)."
+        }
+    }
+    catch {
+        $dismFailure = $_
+        $failureMessage = if ($powerShellFailure) {
+            "PowerShell cmdlet failed: $($powerShellFailure.Exception.Message). "
+        } else {
+            ""
+        }
+
+        throw "$failureMessage Native DISM operation failed: $($dismFailure.Exception.Message)"
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
     }
 }
 

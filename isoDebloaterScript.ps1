@@ -139,6 +139,150 @@ function Write-Log {
     }
 }
 
+function Initialize-WorkDirectory {
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`nChecking DISM mount state..." -ForegroundColor Cyan
+    Write-Log -msg "Checking DISM mount state"
+
+    # Query all registered mounted images
+    $dismOutput = & dism.exe /Get-MountedImageInfo /English 2>&1
+    $dismExitCode = $LASTEXITCODE
+    $dismText = $dismOutput | Out-String
+
+    if ($dismExitCode -ne 0) {
+        throw "Unable to query DISM mount state. Exit code: $dismExitCode"
+    }
+
+    Write-Log -msg "DISM mounted image information:`n$dismText"
+
+    # Parse mounted image records
+    $mountRecords = @()
+
+    $dism_result_matches = [regex]::Matches(
+        $dismText,
+        '(?ms)^\s*Mount Dir\s*:\s*(?<MountDir>[^\r\n]+)(?<Details>.*?)(?=^\s*Mount Dir\s*:|\z)'
+    )
+
+    foreach ($match in $dism_result_matches) {
+        $details = $match.Groups['Details'].Value
+
+        $statusMatch = [regex]::Match(
+            $details,
+            '(?im)^\s*Status\s*:\s*(?<Status>[^\r\n]+)'
+        )
+
+        $imageMatch = [regex]::Match(
+            $details,
+            '(?im)^\s*Image File\s*:\s*(?<ImageFile>[^\r\n]+)'
+        )
+
+        $indexMatch = [regex]::Match(
+            $details,
+            '(?im)^\s*Image Index\s*:\s*(?<ImageIndex>[^\r\n]+)'
+        )
+
+        if (-not $statusMatch.Success) {
+            throw "Unable to determine mount status for: $($match.Groups['MountDir'].Value.Trim())"
+        }
+
+        $mountRecords += [PSCustomObject]@{
+            MountPath = $match.Groups['MountDir'].Value.Trim()
+            ImagePath = if ($imageMatch.Success) {
+                $imageMatch.Groups['ImageFile'].Value.Trim()
+            } else { "Unknown" }
+            ImageIndex = if ($indexMatch.Success) {
+                $indexMatch.Groups['ImageIndex'].Value.Trim()
+            } else { "Unknown" }
+            Status = $statusMatch.Groups['Status'].Value.Trim()
+        }
+    }
+
+    # Make sure the output was parsed correctly
+    if ($mountRecords.Count -eq 0) {
+        if ($dismText -notmatch '(?i)No mounted images') {
+            throw "Unable to interpret DISM mounted image information. Aborting for safety."
+        }
+    }
+
+    # Normalize workspace path
+    $workRoot = [System.IO.Path]::GetFullPath(
+        $script:WorkRoot
+    ).TrimEnd('\')
+
+    # Check all registered mounts
+    foreach ($mount in $mountRecords) {
+
+        $mountPath = [System.IO.Path]::GetFullPath(
+            $mount.MountPath
+        ).TrimEnd('\')
+
+        # Check whether the mount belongs to WID
+        $isWIDMount = (
+            $mountPath.Equals(
+                $workRoot,
+                [System.StringComparison]::OrdinalIgnoreCase
+            ) -or
+            $mountPath.StartsWith(
+                "$workRoot\",
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+
+        if ($isWIDMount) {
+            Write-Host "`nWID workspace contains a registered mounted image!" -ForegroundColor Red
+            Write-Host "Mount path: $mountPath" -ForegroundColor Yellow
+            Write-Host "Image: $($mount.ImagePath)"
+            Write-Host "Status: $($mount.Status)"
+
+            throw "Previous WID workspace contains a mounted image. Manual recovery is required."
+        }
+
+        # Check mount status globally
+        if ($mount.Status -notmatch '^(?i:OK)$') {
+            Write-Host "`nProblematic DISM mount detected!" -ForegroundColor Red
+            Write-Host "Mount path: $mountPath" -ForegroundColor Yellow
+            Write-Host "Image: $($mount.ImagePath)"
+            Write-Host "Status: $($mount.Status)" -ForegroundColor Red
+
+            throw "DISM reports a problematic mounted image. Resolve it before continuing."
+        }
+
+        Write-Log -msg "Existing healthy mount: $mountPath ($($mount.Status))"
+    }
+
+    Write-Host "DISM mount state: OK" -ForegroundColor Green
+
+    # Check existing workspace
+    if (Test-Path -LiteralPath $workRoot) {
+
+        Write-Host "`nExisting WID workspace found." -ForegroundColor Yellow
+        Write-Log -msg "Existing workspace found: $workRoot"
+
+        $workspaceItem = Get-Item -LiteralPath $workRoot -Force -ErrorAction Stop
+
+        # Do not operate through a directory junction or symbolic link
+        if ($workspaceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "WID workspace is a reparse point. Refusing to modify it."
+        }
+
+        Write-Host "Removing previous temporary files..." -ForegroundColor Yellow
+
+        Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction Stop
+
+        Write-Log -msg "Previous workspace removed"
+    }
+
+    # Create clean workspace
+    New-Item -ItemType Directory -Path $workRoot -Force -ErrorAction Stop |
+        Out-Null
+
+    Write-Host "Workspace initialized: $workRoot" -ForegroundColor Green
+    Write-Log -msg "Workspace initialized: $workRoot"
+}
+
+
 # Function to invoke DISM commands if powershell fails
 function Invoke-DismFailsafe {
     param([scriptblock]$PS, [scriptblock]$Dism)
@@ -426,8 +570,22 @@ if ($null -eq $isoFilePath) {
     Exit
 }
 
-Write-Host "`nSelected ISO file: " -NoNewline -ForegroundColor Cyan; Write-Host "$isoFilePath"
+Write-Host "`nSelected ISO file: " -NoNewline -ForegroundColor Cyan
+Write-Host "$isoFilePath"
 Write-Log -msg "ISO Path: $isoFilePath"
+
+# Initialize temporary workspace and validate DISM mounts
+try {
+    Initialize-WorkDirectory
+}
+catch {
+    Write-Host "`nWorkspace initialization failed:" -ForegroundColor Red
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    Write-Log -msg "Workspace initialization failed: $($_.Exception.Message)"
+
+    Pause
+    Exit 1
+}
 
 # Mounting ISO File
 $mountResult = Mount-DiskImage -ImagePath "$isoFilePath" -PassThru
@@ -479,7 +637,6 @@ catch { Write-Log -msg "Dismount failed: $($_.Exception.Message)" }
 # Check files availability
 $installWimPath = Join-Path $destinationPath "sources\install.wim"
 $installEsdPath = Join-Path $destinationPath "sources\install.esd"
-New-Item -ItemType Directory -Path $installMountDir 2>&1 | Write-Log
 
 # Handling install.wim and install.esd
 if (-not (Test-Path $installWimPath)) {

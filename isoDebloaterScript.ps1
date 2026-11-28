@@ -388,17 +388,77 @@ function Get-ParameterValue {
     return Get-Confirmation -Question $Question -DefaultValue $DefaultValue -Description $Description
 }
 
+# Refuse to remove the workspace while DISM still has an image mounted inside it.
+function Assert-NoMountedImagesInWorkDirectory {
+    [CmdletBinding()]
+    param()
+
+    if (-not (Test-Path -LiteralPath $script:WorkRoot)) {
+        return
+    }
+
+    $dismOutput = & dism.exe /Get-MountedImageInfo /English 2>&1
+    $dismExitCode = $LASTEXITCODE
+    $dismText = $dismOutput | Out-String
+
+    if ($dismExitCode -ne 0) {
+        throw "Unable to verify DISM mounts before workspace cleanup. Exit code: $dismExitCode"
+    }
+
+    $mountMatches = [regex]::Matches(
+        $dismText,
+        '(?m)^\s*Mount Dir\s*:\s*(?<MountDir>[^\r\n]+)'
+    )
+
+    if ($mountMatches.Count -eq 0) {
+        if ($dismText -match '(?i)No mounted images') {
+            return
+        }
+
+        throw "Unable to interpret DISM mount information. Workspace cleanup was cancelled."
+    }
+
+    $workRoot = [System.IO.Path]::GetFullPath($script:WorkRoot).TrimEnd('\')
+
+    foreach ($match in $mountMatches) {
+        $rawMountPath = $match.Groups['MountDir'].Value.Trim()
+
+        if ([string]::IsNullOrWhiteSpace($rawMountPath)) {
+            throw "DISM returned an empty mount path. Workspace cleanup was cancelled."
+        }
+
+        try {
+            $mountPath = [System.IO.Path]::GetFullPath($rawMountPath).TrimEnd('\')
+        }
+        catch {
+            throw "Unable to normalize DISM mount path '$rawMountPath'. Workspace cleanup was cancelled."
+        }
+
+        $isInsideWorkRoot = (
+            $mountPath.Equals($workRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $mountPath.StartsWith("$workRoot\", [System.StringComparison]::OrdinalIgnoreCase)
+        )
+
+        if ($isInsideWorkRoot) {
+            throw "A DISM image is still registered under the WID work directory: '$mountPath'. The directory was preserved."
+        }
+    }
+}
+
 # Cleanup Function
 function Remove-TempFiles {
-    # Remove temporary workspace
+    # Remove temporary workspace only after confirming it contains no registered DISM mounts.
     if (Test-Path -LiteralPath $script:WorkRoot) {
-        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force 2>&1 | Write-Log
+        Assert-NoMountedImagesInWorkDirectory
+
+        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force -ErrorAction Stop
+        Write-Log -msg "Temporary workspace removed: $script:WorkRoot"
     }
 
     Stop-Transcript 2>&1 | Write-Log
     $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
-    Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
-    Remove-Item $transcript  -Force 2>&1 | Write-Log
+    Add-Content $logFilePath -Value ("\n" + "="*50 + "\nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "\n" + "="*50 + "\n" + ($content -join "\n"))
+    Remove-Item $transcript -Force -ErrorAction SilentlyContinue
 }
 
 # Set Ownership Permissions

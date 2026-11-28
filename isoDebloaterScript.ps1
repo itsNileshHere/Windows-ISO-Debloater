@@ -45,8 +45,11 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
         }
     }
     if ($outputISO -and -not [System.IO.Path]::IsPathRooted($outputISO)) {
-        $outputISO = Join-Path -Path (Get-Location).Path -ChildPath $outputISO
-        $outputISO = [System.IO.Path]::GetFullPath($outputISO)
+        $outputDirectory = Split-Path -Path $outputISO -Parent
+        if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
+            $outputISO = Join-Path -Path (Get-Location).Path -ChildPath $outputISO
+            $outputISO = [System.IO.Path]::GetFullPath($outputISO)
+        }
     }
 
     $params = @()
@@ -695,6 +698,70 @@ function Select-ISOFile {
     } else {
         return $null
     }
+}
+
+# Save As dialog for the generated ISO
+function Select-OutputISOFile {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.InitialDirectory = $scriptDirectory
+    $dialog.Filter = "ISO files (*.iso)|*.iso"
+    $dialog.Title = "Save modified Windows ISO"
+    $dialog.DefaultExt = "iso"
+    $dialog.AddExtension = $true
+    $dialog.FileName = "$([System.IO.Path]::GetFileNameWithoutExtension($isoFilePath))-Debloated.iso"
+    $dialog.OverwritePrompt = $true
+    $dialog.CheckPathExists = $true
+    $dialog.RestoreDirectory = $true
+
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dialog.FileName
+        }
+        return $null
+    }
+    finally {
+        $dialog.Dispose()
+    }
+}
+
+# Resolve an explicit output filename or path to an absolute .iso path.
+function Resolve-OutputISOPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "The output ISO path cannot be empty."
+    }
+
+    $requestedPath = $Path.Trim()
+    if ([System.IO.Path]::GetExtension($requestedPath) -ine ".iso") {
+        $requestedPath += ".iso"
+    }
+
+    if ([System.IO.Path]::IsPathRooted($requestedPath)) {
+        $resolvedPath = [System.IO.Path]::GetFullPath($requestedPath)
+    } else {
+        $relativeDirectory = Split-Path -Path $requestedPath -Parent
+        if ([string]::IsNullOrWhiteSpace($relativeDirectory)) {
+            # Keep the original behavior for a filename without a directory: save beside the script.
+            $resolvedPath = Join-Path -Path $scriptDirectory -ChildPath $requestedPath
+        } else {
+            # Relative paths containing a directory are resolved from the caller's working directory.
+            $resolvedPath = Join-Path -Path (Get-Location).Path -ChildPath $requestedPath
+        }
+        $resolvedPath = [System.IO.Path]::GetFullPath($resolvedPath)
+    }
+
+    $parentDirectory = Split-Path -Path $resolvedPath -Parent
+    if (-not (Test-Path -LiteralPath $parentDirectory -PathType Container)) {
+        throw "Output directory does not exist: $parentDirectory"
+    }
+
+    return $resolvedPath
 }
 
 if ($isoPath) {$isoFilePath = $isoPath}     # If ISO path is provided as parameter
@@ -1708,21 +1775,30 @@ try {
 
 Write-Log -msg "Checking required files"
 if ($outputISO) {
-    $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
-    $ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($outputISO)
+    $requestedISOPath = $outputISO
 } else {
-    do {
-        $ISOFileName = Read-Host -Prompt "`nEnter the name for the ISO file (without extension)"
-
-        # Remove invalid characters
-        $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
-        if ([string]::IsNullOrWhiteSpace($ISOFileName)) {
-            Write-Warning "Filename is empty or invalid. Please enter a valid name."
-        }
-    } while ([string]::IsNullOrWhiteSpace($ISOFileName))
+    $requestedISOPath = Select-OutputISOFile
+    if ([string]::IsNullOrWhiteSpace($requestedISOPath)) {
+        Write-Host ([Environment]::NewLine + "No output location selected. Exiting...") -ForegroundColor Yellow
+        Write-Log -msg "Output ISO selection cancelled"
+        Remove-TempFiles
+        Pause
+        Exit 1
+    }
 }
-$ISOFile = Join-Path -Path $scriptDirectory -ChildPath "$ISOFileName.iso"
-Write-Log -msg "ISO file name set to: $ISOFileName.iso"
+
+try {
+    $ISOFile = Resolve-OutputISOPath -Path $requestedISOPath
+} catch {
+    Write-Host ([Environment]::NewLine + "Invalid output ISO path: $($_.Exception.Message)") -ForegroundColor Red
+    Write-Log -msg "Invalid output ISO path: $($_.Exception.Message)"
+    Remove-TempFiles
+    Pause
+    Exit 1
+}
+
+$ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($ISOFile)
+Write-Log -msg "ISO output path set to: $ISOFile"
 
 if ($DoUseOscdimg) {
     if (-not (Test-Path -Path $Oscdimg)) {
@@ -1909,7 +1985,7 @@ if (Test-Path -Path $ISOFile) {
             Write-Log -msg "ISO verification failed - missing files: $($missingFiles -join ', ')"
         }
         else {
-            Write-Host "`nScript Completed. Can find the ISO in `"$scriptDirectory`"" -ForegroundColor Green
+            Write-Host "`nScript Completed. Can find the ISO at `"$ISOFile`"" -ForegroundColor Green
             Write-Log -msg "ISO verification successful"
         }
     }

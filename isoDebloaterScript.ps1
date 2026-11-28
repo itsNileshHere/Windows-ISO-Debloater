@@ -969,35 +969,6 @@ if ($buildNumber -ge 22000) {
             }
         }
 
-        # Removing hidden CBS packages
-        Write-Host "  - Removing hidden AI packages..." -ForegroundColor DarkGray
-        Write-Log -msg "Removing hidden CBS AI packages"
-        try {
-            reg load HKLM\zCBS_SOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
-            $cbsPackagePath = "HKLM\zCBS_SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages"
-            reg query $cbsPackagePath 2>$null | Where-Object { $_ -and $_ -ne $cbsPackagePath } | ForEach-Object {
-                $pkgName = Split-Path $_.Trim() -Leaf
-                if ($pkgName -match 'AIX|Recall|Copilot|CoreAI') {
-                    reg add "$cbsPackagePath\$pkgName" /v "Visibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-                    reg add "$cbsPackagePath\$pkgName" /v "DefVis" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
-                    reg delete "$cbsPackagePath\$pkgName\Owners" /f 2>&1 | Write-Log
-                    reg delete "$cbsPackagePath\$pkgName\Updates" /f 2>&1 | Write-Log
-                    Write-Log -msg "Unhid CBS package: $pkgName"
-                }
-            }
-            reg unload HKLM\zCBS_SOFTWARE 2>&1 | Write-Log
-            $packages = dism /image:"$installMountDir" /Get-Packages /english 2>$null
-            $packages | Where-Object { $_ -match "Package Identity\s*:\s*(.+)" } | ForEach-Object {
-                $pkgId = $matches[1].Trim()
-                if ($pkgId -match 'AIX|Recall|Copilot|CoreAI') {
-                    Invoke-DismFailsafe {Remove-WindowsPackage -Path $installMountDir -PackageName $pkgId -NoRestart} {dism /image:$installMountDir /Remove-Package /PackageName:$pkgId /NoRestart}
-                    Write-Log -msg "Removed CBS AI package: $pkgId"
-                }
-            }
-        }
-        catch { Write-Log -msg "CBS AI package removal error: $_" }
-        finally { reg unload HKLM\zCBS_SOFTWARE 2>&1 | Out-Null }   # If try block fails
-
         # Modifying reg keys
         Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
         Write-Log -msg "Registry tweaks for RemoveAI"

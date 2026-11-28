@@ -736,6 +736,10 @@ $sourceDrive = "${sourceDriveLetter}:\"
 $destinationPath = Join-Path -Path $script:WorkRoot -ChildPath 'winlite'
 $installMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\installWIM'
 
+# Create the mount directory before calling Mount-WindowsImage or DISM /Mount-Image.
+New-Item -ItemType Directory -Path $installMountDir -Force -ErrorAction Stop |
+    Out-Null
+
 # Copy Files
 Write-Host "`nCopying files from " -NoNewline; Write-Host "`"$sourceDrive`"" -ForegroundColor Yellow -NoNewline; Write-Host " to " -NoNewline; Write-Host "`"$destinationPath`"" -ForegroundColor Yellow; Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
 try {

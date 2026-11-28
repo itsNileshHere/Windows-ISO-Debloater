@@ -626,33 +626,39 @@ function Get-WimDetails {
 
 # Get Image Index Function
 function Get-ImageIndex {
-    param ( [Parameter(Mandatory = $true)][string]$ImagePath )
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$ImagePath
+    )
+
     try {
-        $out = & dism.exe /get-wiminfo /wimfile:$ImagePath /english 2>$null
-        Write-Log -msg "DISM Output for Get-ImageIndex:`n$out"
-        if ($LASTEXITCODE -ne 0) { throw "DISM failed to read image file: $ImagePath" }
-        $images = @()
-        $indexPattern = "Index\s*:\s*(\d+)"
-        $namePattern = "Name\s*:\s*(.+)"
-        for ($i = 0; $i -lt $out.Count; $i++) {
-            if ($out[$i] -match $indexPattern) {
-                $index = $matches[1]
-                for ($j = $i + 1; $j -lt [Math]::Min($i + 5, $out.Count); $j++) {
-                    if ($out[$j] -match $namePattern) {
-                        $name = $matches[1].Trim()
-                        $images += [PSCustomObject]@{
-                            Index = [int]$index
-                            ImageName = $name
-                        }
-                        break
-                    }
+        # Use structured objects instead of parsing localized native DISM output.
+        # This avoids host-dependent code-page decoding differences in Windows PowerShell and pwsh.
+        $imageInfo = @(Get-WindowsImage -ImagePath $ImagePath -ErrorAction Stop)
+
+        if ($imageInfo.Count -eq 0) {
+            throw "No images were found in: $ImagePath"
+        }
+
+        $images = @(
+            foreach ($image in $imageInfo) {
+                if ($null -eq $image.ImageIndex -or [string]::IsNullOrWhiteSpace([string]$image.ImageName)) {
+                    throw "Get-WindowsImage returned incomplete image metadata for: $ImagePath"
+                }
+
+                [PSCustomObject]@{
+                    Index = [int]$image.ImageIndex
+                    ImageName = [string]$image.ImageName
                 }
             }
-        }
+        )
+
+        Write-Log -msg "Retrieved $($images.Count) image(s) from '$ImagePath' using Get-WindowsImage"
         return $images
     }
     catch {
-        Write-Log -msg "Failed to get image information: $($_.Exception.Message)"
+        Write-Log -msg "Failed to get image information with Get-WindowsImage: $($_.Exception.Message)"
         return $null
     }
 }

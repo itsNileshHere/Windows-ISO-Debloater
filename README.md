@@ -48,7 +48,7 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 -noPrompt                   # Run without prompts (requires -isoPath, -winEdition, -outputISO)
 -isoPath "path\to\iso"      # Path to Windows ISO file
 -winEdition "Name"          # Name of Windows image to process (e.g., "Windows 11 Pro")
--outputISO "Name"           # Output ISO filename (without extension)
+-outputISO "path\to\Name.iso" # Output ISO path; a filename alone is saved beside the script
 
 # CUSTOMIZATION PARAMETERS (All accept "yes" or "no") [Optional]
 -useDISM "yes"              # Use DISM.exe instead of PS cmdlets [Default: yes]
@@ -68,7 +68,7 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 .\isoDebloaterScript.ps1
 
 # Fully automated with no prompts:
-.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\path\to\windows.iso" -winEdition "Windows 11 Pro" -outputISO "Win11Debloat.iso"
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\path\to\windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Win11Debloat.iso"
 
 # Customize specific options:
 .\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -TPMBypass yes
@@ -89,7 +89,7 @@ Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshH
 2. The script will mount the ISO and analyze its contents.
 3. Options to customize which components to remove will be presented.
 4. The script will process the ISO according to the selections.
-5. A debloated ISO will be generated in the **same directory as the script**.
+5. In interactive mode, a **Save As** dialog lets you choose where to write the generated ISO. The dialog initially opens in the script directory. In automated mode, use `-outputISO` to provide the destination path.
 
 ## 🛠️ Advanced Customization
 

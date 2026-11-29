@@ -1145,14 +1145,97 @@ if ($buildNumber -ge 22000) {
         )
         Write-Host "  - Removing Provisioned AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing Provisioned AI packages"
-        foreach ($pattern in $AIpatterns) {
-            $matchedPackages = Get-ProvisionedAppxPackage -Path $installMountDir |
-            Where-Object { $_.PackageName -like $pattern }
-            foreach ($package in $matchedPackages) {
-                Invoke-DismFailsafe {Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $package.PackageName} {dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($package.PackageName)}
-            }
+
+        # Enumerate provisioned AppX packages once, then match every AI pattern
+        # against the same object inventory.
+        $aiInventoryAvailable = $true
+        try {
+            $aiInventory = @(Get-ProvisionedAppxPackage -Path $installMountDir -ErrorAction Stop)
+            Write-Log -msg "Enumerated $($aiInventory.Count) provisioned AppX objects for AI component matching."
+        }
+        catch {
+            $aiInventoryAvailable = $false
+            Write-Log -msg "Failed to enumerate provisioned AppX packages for AI removal: $($_.Exception.Message)"
+            Write-Host "  [ERROR] Unable to enumerate provisioned AI packages; package removal skipped." -ForegroundColor Red
         }
 
+        if ($aiInventoryAvailable) {
+            $aiPatternResults = @()
+            $aiCandidates = @{}
+
+            for ($i = 0; $i -lt $AIpatterns.Count; $i++) {
+                $pattern = $AIpatterns[$i]
+                $matchedPackages = @(
+                    $aiInventory | Where-Object {
+                        $null -ne $_.PackageName -and $_.PackageName -like $pattern
+                    }
+                )
+
+                $aiPatternResults += [PSCustomObject]@{
+                    Pattern = $pattern
+                    Matches = $matchedPackages.Count
+                    Removed = 0
+                    Failed = 0
+                }
+
+                foreach ($package in $matchedPackages) {
+                    $packageName = [string]$package.PackageName
+                    if ([string]::IsNullOrWhiteSpace($packageName)) {
+                        continue
+                    }
+
+                    if (-not $aiCandidates.ContainsKey($packageName)) {
+                        $aiCandidates[$packageName] = [PSCustomObject]@{
+                            Package = $package
+                            Name = $packageName
+                            PatternIndexes = @()
+                        }
+                    }
+
+                    $candidate = $aiCandidates[$packageName]
+                    if ($candidate.PatternIndexes -notcontains $i) {
+                        $candidate.PatternIndexes += $i
+                    }
+                }
+            }
+
+            $aiRemoved = 0
+            $aiFailed = 0
+
+            foreach ($candidate in $aiCandidates.Values) {
+                try {
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $candidate.Name -ErrorAction Stop } { dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($candidate.Name) }
+
+                    $aiRemoved++
+                    foreach ($patternIndex in $candidate.PatternIndexes) {
+                        $aiPatternResults[$patternIndex].Removed++
+                    }
+                }
+                catch {
+                    $aiFailed++
+                    Write-Log -msg "Removing provisioned AI package '$($candidate.Name)' failed: $($_.Exception.Message)"
+                    foreach ($patternIndex in $candidate.PatternIndexes) {
+                        $aiPatternResults[$patternIndex].Failed++
+                    }
+                }
+            }
+
+            for ($i = 0; $i -lt $aiPatternResults.Count; $i++) {
+                $result = $aiPatternResults[$i]
+                if ($result.Matches -eq 0) {
+                    Write-Log -msg "AI package pattern not found: $($result.Pattern)"
+                }
+                elseif ($result.Failed -gt 0) {
+                    Write-Log -msg "AI package pattern '$($result.Pattern)': $($result.Removed) removed, $($result.Failed) failed."
+                }
+                else {
+                    Write-Log -msg "AI package pattern '$($result.Pattern)': $($result.Removed) removed."
+                }
+            }
+
+            $aiAbsentPatterns = @($aiPatternResults | Where-Object { $_.Matches -eq 0 }).Count
+            Write-Log -msg "AI AppX summary: $($aiInventory.Count) objects enumerated; $($aiCandidates.Count) unique matches; $aiRemoved removed; $aiFailed failed; $aiAbsentPatterns patterns not found."
+        }
         # Modifying reg keys
         Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
         Write-Log -msg "Registry tweaks for RemoveAI"

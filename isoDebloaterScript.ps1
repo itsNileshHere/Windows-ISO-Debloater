@@ -947,70 +947,163 @@ $windowsPackagesToRemove = @(
 )
 
 function Remove-Packages {
-    param( [string[]]$Patterns, [string]$SectionTitle, [string]$PackageType, [string]$MountPath, [int]$StartIndex = 1, [int]$TotalCount, [int]$StatusColumn )
+    param(
+        [string[]]$Patterns,
+        [string]$SectionTitle,
+        [string]$PackageType,
+        [string]$MountPath,
+        [int]$StartIndex = 1,
+        [int]$TotalCount,
+        [int]$StatusColumn
+    )
 
-    # Package configurations
+    # Each category is queried once. Matching and removal then operate on the
+    # resulting DISM objects rather than re-querying DISM for every pattern.
     $config = @{
         'AppX' = @{
-            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath }
+            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName }
+            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
             LogPrefix = 'AppX package'
         }
         'Capability' = @{
-            GetCommand = { Get-WindowsCapability -Path $MountPath }
+            GetCommand = { Get-WindowsCapability -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'Name'
-            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name }
+            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name -ErrorAction Stop }
             LogPrefix = 'capability'
         }
         'WindowsPackage' = @{
-            GetCommand = { Get-WindowsPackage -Path $MountPath }
+            GetCommand = { Get-WindowsPackage -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName }
+            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
             LogPrefix = 'Windows package'
         }
     }
-    if ($SectionTitle) { Write-Host "`n$SectionTitle" -ForegroundColor Cyan; Write-Log -msg $SectionTitle }
 
-    # Validate Package Type
+    if ($SectionTitle) {
+        Write-Host ([Environment]::NewLine + $SectionTitle) -ForegroundColor Cyan
+        Write-Log -msg $SectionTitle
+    }
+
     $cfg = $config[$PackageType]
+    if (-not $cfg) {
+        throw "Unsupported package type: $PackageType"
+    }
+
     $filterProp = $cfg.FilterProperty
+
+    # Read the mounted image inventory exactly once for this package type.
+    try {
+        $inventory = @(& $cfg.GetCommand)
+        Write-Log -msg "Enumerated $($inventory.Count) $PackageType objects from the mounted image."
+    }
+    catch {
+        Write-Log -msg "Failed to enumerate $PackageType objects: $($_.Exception.Message)"
+        for ($i = 0; $i -lt $Patterns.Count; $i++) {
+            $displayName = $Patterns[$i].TrimEnd('*')
+            $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
+            $initialOutput = "  $counter $displayName"
+            Write-Host $initialOutput -NoNewline
+            $padding = [Math]::Max(1, $StatusColumn - $initialOutput.Length)
+            Write-Host "$(' ' * $padding)[ERROR]" -ForegroundColor Red
+        }
+        return
+    }
+
+    # Keep per-pattern results for readable output, but build a deduplicated
+    # candidate set so overlapping wildcard patterns cannot remove one object
+    # more than once.
+    $patternResults = @()
+    $candidates = @{}
 
     for ($i = 0; $i -lt $Patterns.Count; $i++) {
         $pattern = $Patterns[$i]
-        $displayName = $pattern.TrimEnd('*')
-        $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
-        $initialOutput = "  $counter $displayName"
+        $matchedItems = @(
+            $inventory | Where-Object {
+                $null -ne $_.$filterProp -and $_.$filterProp -like $pattern
+            }
+        )
 
-        Write-Host $initialOutput -NoNewline    # Display initial output
-        try {
-            $items = & $cfg.GetCommand | Where-Object { $_.$filterProp -like $pattern }
-            $itemsRemoved = 0
-            foreach ($item in $items) {
-                try {
-                    & $cfg.RemoveCommand $item 2>&1 | Write-Log
-                    $itemsRemoved++
-                }
-                catch {
-                    $itemName = $item.$filterProp
-                    Write-Log -msg "Removing $($cfg.LogPrefix) $itemName failed: $_"
+        $patternResults += [PSCustomObject]@{
+            Pattern = $pattern
+            Matches = $matchedItems.Count
+            Removed = 0
+            Failed = 0
+        }
+
+        foreach ($item in $matchedItems) {
+            $itemName = [string]$item.$filterProp
+            if ([string]::IsNullOrWhiteSpace($itemName)) {
+                continue
+            }
+
+            if (-not $candidates.ContainsKey($itemName)) {
+                $candidates[$itemName] = [PSCustomObject]@{
+                    Item = $item
+                    Name = $itemName
+                    PatternIndexes = @()
                 }
             }
 
-            # Show status
-            $padding = $StatusColumn - $initialOutput.Length
-            $spaces = ' ' * $padding
-            if ($itemsRemoved -gt 0) { Write-Host "$spaces[REMOVED]" -ForegroundColor Green }
-            else { Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow }
-        }
-        catch {
-            Write-Log -msg "Failed to remove $PackageType matching '$pattern': $_"
-            $padding = $StatusColumn - $initialOutput.Length
-            Write-Host "$(' ' * $padding)[ERROR]" -ForegroundColor Red
+            $candidate = $candidates[$itemName]
+            if ($candidate.PatternIndexes -notcontains $i) {
+                $candidate.PatternIndexes += $i
+            }
         }
     }
-}
 
+    $removedUnique = 0
+    $failedUnique = 0
+
+    # Remove each matched object once, even if several patterns matched it.
+    foreach ($candidate in $candidates.Values) {
+        try {
+            & $cfg.RemoveCommand $candidate.Item 2>&1 | Write-Log
+            $removedUnique++
+
+            foreach ($patternIndex in $candidate.PatternIndexes) {
+                $patternResults[$patternIndex].Removed++
+            }
+        }
+        catch {
+            $failedUnique++
+            Write-Log -msg "Removing $($cfg.LogPrefix) '$($candidate.Name)' failed: $($_.Exception.Message)"
+
+            foreach ($patternIndex in $candidate.PatternIndexes) {
+                $patternResults[$patternIndex].Failed++
+            }
+        }
+    }
+
+    # Preserve the pattern-oriented progress display while showing useful
+    # counts for matches, successful removals, failures, and absent patterns.
+    for ($i = 0; $i -lt $patternResults.Count; $i++) {
+        $result = $patternResults[$i]
+        $displayName = $result.Pattern.TrimEnd('*')
+        $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
+        $initialOutput = "  $counter $displayName"
+        Write-Host $initialOutput -NoNewline
+
+        $padding = [Math]::Max(1, $StatusColumn - $initialOutput.Length)
+        $spaces = ' ' * $padding
+
+        if ($result.Matches -eq 0) {
+            Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow
+        }
+        elseif ($result.Failed -gt 0 -and $result.Removed -gt 0) {
+            Write-Host "$spaces[PARTIAL: $($result.Removed)/$($result.Matches) removed, $($result.Failed) failed]" -ForegroundColor Yellow
+        }
+        elseif ($result.Failed -gt 0) {
+            Write-Host "$spaces[FAILED: $($result.Failed)/$($result.Matches)]" -ForegroundColor Red
+        }
+        else {
+            Write-Host "$spaces[REMOVED: $($result.Removed)/$($result.Matches)]" -ForegroundColor Green
+        }
+    }
+
+    $absentPatterns = @($patternResults | Where-Object { $_.Matches -eq 0 }).Count
+    Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed; $absentPatterns patterns not found."
+}
 $allPatterns = $appxPatternsToRemove + $capabilitiesToRemove + $windowsPackagesToRemove
 $maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum
 $statusColumn = $maxLength + 18

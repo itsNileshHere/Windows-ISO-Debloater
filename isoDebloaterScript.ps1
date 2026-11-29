@@ -1378,7 +1378,27 @@ Write-Host "[DONE]" -ForegroundColor Green
 # Disable Telemetry
 Write-Host -NoNewline ("  Disabling Telemetry".PadRight($statusColumn))
 Write-Log -msg "Disabling Telemetry"
-reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "AllowTelemetry" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+# Diagnostic data off (0) is supported on Enterprise, Education, and Server editions only.
+# Read EditionID from the offline SOFTWARE hive of the image currently being modified.
+$telemetryLevel = 1
+try {
+    $editionId = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\zSOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'EditionID' -ErrorAction Stop).EditionID
+    if ([string]::IsNullOrWhiteSpace([string]$editionId)) {
+        throw "EditionID is empty in the mounted Windows image."
+    }
+
+    if ([string]$editionId -match '^(Enterprise|Education|Server)') {
+        $telemetryLevel = 0
+    }
+
+    Write-Log -msg "Mounted image EditionID: $editionId; AllowTelemetry: $telemetryLevel"
+}
+catch {
+    # Use Required diagnostic data if the edition cannot be identified safely.
+    $telemetryLevel = 1
+    Write-Log -msg "Could not read mounted image EditionID; defaulting AllowTelemetry to 1. Error: $($_.Exception.Message)"
+}
+reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "AllowTelemetry" /t REG_DWORD /d "$telemetryLevel" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Personalization\Settings" /v "AcceptedPrivacyPolicy" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Privacy" /v "TailoredExperiencesWithDiagnosticDataEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy" /v "HasAccepted" /t REG_DWORD /d "0" /f 2>&1 | Write-Log

@@ -1459,80 +1459,71 @@ Write-Host "[DONE]" -ForegroundColor Green
 
 # Scheduled tasks are left intact; do not edit the internal TaskCache database.
 
-# Disable TPM CHeck
+# Optional Windows Setup hardware-check bypass.
+# This does not make unsupported hardware supported or change Microsoft's requirements.
 if ($DoTPMBypass) {
-    Write-Host ("`n[INFO] Disabling TPM Check...") -ForegroundColor Cyan
-    Write-Host ("  This may take some time") -ForegroundColor DarkGray
-    Write-Log -msg "Disabling TPM Check"
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host (`"`n[INFO] Applying Windows Setup hardware-check bypass...`") -ForegroundColor Cyan
+    Write-Host "  Windows may install on unsupported hardware; compatibility and update support are not guaranteed." -ForegroundColor Yellow
+    Write-Log -msg "Applying optional Windows Setup hardware-check bypass"
 
-    # Disable Unsupported Hardware Watermark
-    reg add "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    # Clear upgrade failure records
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\CompatMarkers" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Shared" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators" /f 2>&1 | Write-Log
-    # Simulate meeting requirements
-    reg add "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-    # Set Upgrade Eligibility
-    reg add "HKLM\zNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    # LabConfig is the only compatibility override retained.
+    $labConfigValues = @(
+        "BypassTPMCheck",
+        "BypassSecureBootCheck",
+        "BypassStorageCheck",
+        "BypassCPUCheck",
+        "BypassRAMCheck"
+    )
 
-    # Remove appraiserres.dll and replace with blank file
-    $apprdllPath = Join-Path -Path $destinationPath -ChildPath "sources\appraiserres.dll"
+    $ProgressPreference = 'SilentlyContinue'
+    $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
+    $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
+    $systemHiveLoaded = $false
+
     try {
-        $ProgressPreference = 'SilentlyContinue'
-        $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-        $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
-        New-Item -ItemType Directory -Path $bootMountDir 2>&1 | Write-Log
+        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
         Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
 
-        reg load HKLM\xDEFAULT "$bootMountDir\Windows\System32\config\default" 2>&1 | Write-Log
-        reg load HKLM\xNTUSER "$bootMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
-        reg load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-        reg load HKLM\xSOFTWARE "$bootMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
+        $regOutput = & reg.exe load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1
+        $regExitCode = $LASTEXITCODE
+        $regOutput | Write-Log
+        if ($regExitCode -ne 0) {
+            throw "Failed to load the boot.wim SYSTEM registry hive (exit code $regExitCode)."
+        }
+        $systemHiveLoaded = $true
 
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-        reg add "HKLM\xNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-
-        reg unload HKLM\xDEFAULT 2>&1 | Write-Log
-        reg unload HKLM\xNTUSER 2>&1 | Write-Log
-        reg unload HKLM\xSYSTEM 2>&1 | Write-Log
-        reg unload HKLM\xSOFTWARE 2>&1 | Write-Log
-
-        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
-        Write-Host ("[OK] TPM Bypass Successful") -ForegroundColor Green
-        Write-Log -msg "Successfully modified boot.wim for TPM Bypass"
+        foreach ($valueName in $labConfigValues) {
+            $regOutput = & reg.exe add "HKLM\xSYSTEM\Setup\LabConfig" /v $valueName /t REG_DWORD /d 1 /f 2>&1
+            $regExitCode = $LASTEXITCODE
+            $regOutput | Write-Log
+            if ($regExitCode -ne 0) {
+                throw "Failed to set LabConfig value '$valueName' (exit code $regExitCode)."
+            }
+        }
     }
     catch {
-        Write-Log -msg "Failed to mount boot.wim: $_"
+        Write-Log -msg "Failed to apply Windows Setup hardware-check bypass: $_"
+        throw
     }
     finally {
+        if ($systemHiveLoaded) {
+            $regOutput = & reg.exe unload HKLM\xSYSTEM 2>&1
+            $regExitCode = $LASTEXITCODE
+            $regOutput | Write-Log
+            if ($regExitCode -ne 0) {
+                Write-Log -msg "Failed to unload boot.wim SYSTEM registry hive (exit code $regExitCode)."
+            }
+        }
+
         $ProgressPreference = 'Continue'
-        Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
     }
+
+    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+    Write-Host "[OK] Windows Setup hardware-check bypass applied" -ForegroundColor Green
+    Write-Log -msg "Windows Setup hardware-check bypass applied to boot.wim"
 }
 else {
-    Write-Log -msg "TPM Bypass cancelled"
+    Write-Log -msg "Windows Setup hardware-check bypass skipped"
 }
 
 # Bring back user folders

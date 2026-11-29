@@ -1294,7 +1294,7 @@ reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1
 reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
 
 # Setting Permissions
-Set-Ownership -Registry @("zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications", "zSOFTWARE\Microsoft\WindowsRuntime\Server\Windows.Gaming.GameBar.Internal.PresenceWriterServer") | Out-Null
+Set-Ownership -Registry @("zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications") | Out-Null
 
 Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 

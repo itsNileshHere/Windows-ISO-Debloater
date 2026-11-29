@@ -4,29 +4,50 @@
 [![Version](https://img.shields.io/github/v/release/itsNileshHere/Windows-ISO-Debloater?color=%230567ff&label=Latest%20Release&style=for-the-badge)](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/itsNileshHere/Windows-ISO-Debloater/total?label=Total%20Downloads&style=for-the-badge)](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
 
-## 📋 Overview
+## Overview
 
-An easy-to-use and customizable PowerShell script designed to optimize and debloat Windows ISO by removing unnecessary apps & components. Helps to create lightweight, clean ISOs for streamlined installations. Ideal for improved system performance and full control over Windows installation customization.
+A PowerShell utility for customizing Windows installation media. It can remove selected preinstalled AppX packages, Windows capabilities and packages, apply registry defaults, optionally remove selected AI components, integrate storage drivers, and create a bootable ISO.
 
-### Key Benefits:
-- **Performance Boost**: Creates lightweight Windows installations
-- **Clean Start**: Removes pre-installed bloatware before installation
-- **Customizable**: Provides full control over what gets removed from the ISO
-- **Privacy-Focused**: Removes components that may collect telemetry data
-- **Smaller ISO Size**: Reduces the overall size of installation media
+This fork aims to avoid fragile or undocumented system manipulation where practical. Review the changes described below before using the generated image: several existing customization choices remain opinionated and are not enabled through the main question list.
 
-## 🧪 Tested Versions
+## Current behavior and important caveats
 
-The script has been thoroughly tested with:
+### Changes removed from this fork
 
-- **Windows 10**: Version 22H2 (Build 19045.3757)
-- **Windows 11**: Version 24H2 (Build 26100.1742)
+The following mechanisms have been removed:
 
-⚠️ **Note**: The script should work with other Windows 10/11 versions as well.
+- Game Bar protocol redirection (`ms-gamebar*`) to `systray.exe` and the WinRT Game Bar activation/PresenceWriter overrides in `autounattend.xml`.
+- Internal Windows Update Orchestrator `UScheduler` marker deletion and the fabricated `workCompleted=1` flags for Dev Home and Outlook.
+- Registry/filesystem ownership takeover helpers, `SeTakeOwnershipPrivilege` activation, and their `takeown.exe`/`icacls.exe` fallback code.
+- Fake Windows hardware-eligibility values, AppCompat marker deletion, and changes intended to hide unsupported-hardware notifications.
 
-## 🚀 Quick Installation
+### Options that remain
 
-### Option 1: PowerShell Command (Recommended)
+- **AppX packages and Windows capabilities/packages:** removal is enabled by default. Edit the pattern arrays in the script to keep or remove specific items.
+- **AI components:** optional on Windows 11 builds (22000 or later); disabled by default. When enabled, the script removes matching provisioned AppX packages and applies the related AI settings.
+- **Windows Setup hardware checks:** the optional `-TPMBypass yes` setting writes the five `LabConfig` values (TPM, Secure Boot, storage, CPU, and RAM checks) to the Windows Setup environment in `boot.wim` index 2. It does not fake hardware eligibility or suppress compatibility warnings. Installing on unsupported hardware remains unsupported and may affect compatibility, servicing, or updates.
+- **Device Encryption:** by default, the script writes `PreventDeviceEncryption=1` to prevent automatic Device Encryption on new installations. This does not decrypt or change already-encrypted drives.
+- **OneDrive:** OneDrive is **not uninstalled**. The script still removes its default-profile startup entry and applies policy values that disable file sync and block Known Folder Move opt-in. These OneDrive restrictions are currently applied unconditionally.
+- **Game capture:** GameDVR capture is disabled in the default user profile, and the `BcastDVRUserService` and `GameBarPresenceWriter` services are disabled. The Game Bar protocol/WinRT redirection described above has been removed; these separate GameDVR/Game Mode defaults remain.
+- **Privacy and UI defaults:** registry settings still limit advertising/consumer suggestions and set `AllowTelemetry=0`. That value requests the minimum diagnostic-data level available to the Windows edition; it should not be read as a guarantee of zero telemetry.
+- **OOBE:** the included answer file and offline OOBE registry values retain the current local-account/network setup behavior, including the `BypassNRO` values. Review `autounattend.xml` before using it in a managed or unattended deployment.
+- **Component cleanup:** the script still runs DISM `/StartComponentCleanup /ResetBase` before exporting the image. ResetBase prevents uninstalling updates that have been integrated into the component store.
+- **Driver integration:** when enabled, the script downloads the Drivers directory from the repository's moving `main` branch and passes `-ForceUnsigned` to DISM. Use this only with driver packages from a source you trust; this path does not pin the archive to a specific commit or verify its hash.
+
+Microsoft Edge, Edge Update, and WebView2 Runtime are preserved by the current removal patterns.
+
+## Tested versions
+
+The original upstream README lists the following test images:
+
+- **Windows 10:** Version 22H2 (Build 19045.3757)
+- **Windows 11:** Version 24H2 (Build 26100.1742)
+
+Those are upstream test notes, not a claim that every change in this fork has been independently re-tested against each build. Test the script with the exact Windows ISO you intend to deploy.
+
+## Quick installation
+
+### Option 1: PowerShell command
 
 Launch PowerShell as **Administrator** and execute:
 
@@ -34,153 +55,123 @@ Launch PowerShell as **Administrator** and execute:
 irm "https://itsnileshhere.pages.dev/wid" | iex
 ```
 
-### Option 2: Manual Download and Execution
+### Option 2: Manual download and execution
 
-Download the latest `isoDebloater.ps1` from [here](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
+Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest).
 
-#### Command Line Arguments
+### Command-line arguments
 
 ```powershell
-# SYNTAX
+# Syntax
 .\isoDebloaterScript.ps1 [OPTIONS]
 
-# REQUIRED PARAMETERS FOR AUTOMATED MODE
--noPrompt                   # Run without prompts (requires -isoPath, -winEdition, -outputISO)
--isoPath "path\to\iso"      # Path to Windows ISO file
--winEdition "Name"          # Name of Windows image to process (e.g., "Windows 11 Pro")
--outputISO "path\to\Name.iso" # Output ISO path; a filename alone is saved beside the script
+# Required for automated mode
+-noPrompt                         # Run without interactive prompts
+-isoPath "path\to\windows.iso"   # Source Windows ISO
+-winEdition "Windows 11 Pro"      # Image name to process
+-outputISO "D:\ISO\output.iso"  # Destination ISO (required with -noPrompt)
 
-# CUSTOMIZATION PARAMETERS (All accept "yes" or "no") [Optional]
--useDISM "yes"              # Use DISM.exe instead of PS cmdlets [Default: yes]
--AppxRemove "yes"           # Remove Microsoft Store apps [Default: yes]
--CapabilitiesRemove "yes"   # Remove optional Windows features [Default: yes]
--OnedriveRemove "yes"       # Remove OneDrive completely [Default: yes]
--AIRemove "yes"             # Remove AI Components [Default: yes]
--TPMBypass "no"             # Bypass TPM & hardware checks [Default: no]
--DisableDeviceEncryption "yes" # Prevent automatic Device Encryption [Default: yes; does not decrypt existing drives]
--UserFoldersEnable "yes"    # Enable user folders in Explorer [Default: yes]
--DriverIntegrate "no"       # Integrate drivers from the Drivers folder [Default: no]
--ESDConvert "no"            # Compress ISO using ESD compression [Default: no]
--useOscdimg "yes"           # Use oscdimg.exe for ISO creation [Default: yes]
-
-# EXAMPLES
-# Basic usage with interactive prompts:
-.\isoDebloaterScript.ps1
-
-# Fully automated with no prompts:
-.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\path\to\windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Win11Debloat.iso"
-
-# Customize specific options:
-.\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -TPMBypass yes
-
-# Allow Windows to use its default automatic Device Encryption behavior:
-.\isoDebloaterScript.ps1 -DisableDeviceEncryption no
-
-# Create minimal Windows installation:
-.\isoDebloaterScript.ps1 -AppxRemove yes -CapabilitiesRemove yes -OnedriveRemove yes -AIRemove yes -ESDConvert yes
-
-# Integrate Intel RAID/VMD drivers:
-.\isoDebloaterScript.ps1 -isoPath "C:\path\to\windows.iso" -DriverIntegrate yes
+# Optional customization parameters (accept "yes" or "no")
+-useDISM "yes"                    # Use native DISM.exe instead of PowerShell DISM cmdlets
+                                  # Default: no; PowerShell cmdlets are tried first, with native DISM fallback
+-AppxRemove "yes"                 # Remove selected provisioned Microsoft Store apps [Default: yes]
+-CapabilitiesRemove "yes"         # Remove selected Windows capabilities/packages [Default: yes]
+-AIRemove "yes"                   # Remove optional AI components on Windows 11 [Default: no]
+-TPMBypass "yes"                  # Apply the optional LabConfig setup-check bypass [Default: no]
+-DisableDeviceEncryption "yes"    # Prevent automatic Device Encryption [Default: yes]
+-UserFoldersEnable "yes"          # Restore user folders in Explorer [Default: yes]
+-DriverIntegrate "yes"            # Integrate drivers from the Drivers folder [Default: no]
+-ESDConvert "yes"                 # Convert install.wim to install.esd [Default: no]
+-useOscdimg "yes"                 # Use oscdimg.exe to create the ISO [Default: yes]
 ```
 
-## 📝 Step-by-Step Usage Guide
+When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
 
-1. After launching the script, a prompt will appear to select a Windows ISO file.
-2. The script will mount the ISO and analyze its contents.
-3. Options to customize which components to remove will be presented.
-4. The script will process the ISO according to the selections.
-5. In interactive mode, a **Save As** dialog lets you choose where to write the generated ISO. The dialog initially opens in the script directory. In automated mode, use `-outputISO` to provide the destination path.
+Examples:
 
-## 🛠️ Advanced Customization
+```powershell
+# Interactive mode
+.\isoDebloaterScript.ps1
 
-### Packages & Features
+# Fully automated with defaults for optional settings
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
-Components to be removed can be customized by editing the script:
+# Enable the optional Windows Setup hardware-check bypass
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\Windows.iso" -TPMBypass yes
 
-- **AppX Packages**: Modify the `$appxPatternsToRemove` array to include/exclude Microsoft Store apps
-- **Windows Capabilities**: Edit the `$capabilitiesToRemove` array to manage optional Windows features
-- **Windows Packages**: Adjust the `$windowsPackagesToRemove` array to control core Windows components
+# Allow Windows to use its default automatic Device Encryption behavior
+.\isoDebloaterScript.ps1 -DisableDeviceEncryption no
 
-### Tweaks
+# Remove optional AI components
+.\isoDebloaterScript.ps1 -AIRemove yes
 
-The script includes optimization tweaks to:
-- Improve system performance
-- Enhance privacy settings
-- Disable telemetry and data collection
-- Remove unnecessary UI elements
-- Remove AI components completely
+# Integrate Intel RST/VMD drivers
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\Windows.iso" -DriverIntegrate yes
+```
 
-## ⚙️ Technical Details
+## Step-by-step usage
 
-### ISO Generation Tool
+1. Launch the script from an elevated PowerShell session.
+2. Select the source Windows ISO and the Windows image/edition to process.
+3. Review the removal and customization options.
+4. The script mounts the image, applies the selected changes, and exports the modified image.
+5. In interactive mode, choose the output location in the **Save As** dialog. In automated mode, provide `-outputISO`.
 
-The script utilizes `oscdimg.exe`, a Microsoft tool for creating bootable ISO images. During execution, the script automatically downloads `oscdimg.exe` directly from Microsoft's servers and uses it to generate the modified ISO.
+A bare output filename is saved beside the script. A relative path containing a directory is resolved from the current working directory. An absolute path is used as supplied.
 
-For those who prefer to use their own copy of oscdimg.exe:
+## Customizing package removal
 
-1. Download the "Windows ADK" from [Microsoft's official site](https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install)
-2. During installation, select only the "Deployment Tools" component
-3. Navigate to: `C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg`
-4. Check if `oscdimg.exe` is installed properly
+Edit the arrays in `isoDebloaterScript.ps1` to control what is removed:
 
-### ISO Generation Methods
+- `$appxPatternsToRemove`: provisioned AppX packages.
+- `$capabilitiesToRemove`: optional Windows capabilities.
+- `$windowsPackagesToRemove`: Windows packages.
 
-The script supports two methods for creating the final ISO file:
+To preserve an item, comment out its matching pattern. Review package dependencies before removing Windows components.
 
-#### 1. Oscdimg Method (Default)
+## ISO creation
 
-By default, the script uses `oscdimg.exe`, to create bootable ISO images
-- Downloads automatically if not present
-- Creates highly compatible ISO files
-- Recommended for most users
+The script supports two ISO creation methods.
 
-To use this method (default):
+### Oscdimg (default)
+
+The script uses Microsoft's `oscdimg.exe` to create bootable ISO images. If it is not already available, the script downloads it. To select this method explicitly:
+
 ```powershell
 .\isoDebloaterScript.ps1 -useOscdimg yes
 ```
 
-#### 2. IMAPI2FS Method (Alternative)
+For a local copy, install the **Deployment Tools** component of the [Windows ADK](https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install). The usual installation path is:
 
-An alternative ISO generation method using the [IMAPI2FS interface](https://learn.microsoft.com/en-us/windows/win32/api/_imapi/)
-- Uses native Windows COM objects without external dependencies
-- Creates bootable ISOs directly through Windows COM interfaces
-- May work in environments where oscdimg has issues
+`C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg`
 
-To use this method:
+### IMAPI2FS (alternative)
+
+The alternative method uses the [IMAPI2FS Windows interface](https://learn.microsoft.com/en-us/windows/win32/api/_imapi/) through native Windows COM objects:
+
 ```powershell
 .\isoDebloaterScript.ps1 -useOscdimg no
 ```
 
-⚠️ **Note**: The IMAPI2FS method is still considered experimental and may not work in all environments.
+This method is experimental and may not work in every environment.
 
-## 📊 What Gets Removed?
+## Support and credits
 
-The script can remove various components based on preferences, including:
+If this project is useful, consider giving it a star on GitHub.
 
-- **Pre-installed Bloats**: Candy Crush, Disney+, Spotify, TikTok, etc.
-- **Microsoft Apps**: OneDrive, Skype, Teams, Office installers
-- **Preserved Components**: Microsoft Edge, Edge Update and WebView2 Runtime
-- **System Components**: Windows Media Player, Windows Fax and Scan, etc.
-- **Features**: Telemetry services, unnecessary language packs, etc.
+- [tiny11builder](https://github.com/ntdevlabs/tiny11builder) — inspiration and approach.
+- [Winaero](https://winaero.com/) — registry customization references.
+- [RemoveWindowsAI](https://github.com/zoicware/RemoveWindowsAI) — AI-removal references.
+- Microsoft — Windows ADK and deployment tools.
 
-## ⭐ Support
+## Disclaimer
 
-If you find this project helpful, consider giving it a ⭐ on GitHub!
+This script modifies Windows installation images and registry hives. Changes can affect Windows features, compatibility, servicing, and future updates. Review the script and test the resulting ISO before deploying it.
 
-## 🌟 Credits
+- Use at your own risk.
+- Back up important data before installing a modified Windows image.
+- A hardware-check bypass does not make an unsupported PC supported.
 
-- [tiny11builder](https://github.com/ntdevlabs/tiny11builder) for inspiration and approach
-- [Winaero](https://winaero.com/) for registry optimization techniques
-- [RemoveWindowsAI](https://github.com/zoicware/RemoveWindowsAI) for AI Removal tweaks
-- Microsoft for Windows ADK tools
-
-## ⚠️ Disclaimer
-
-This script modifies critical system files within the Windows ISO. While extensively tested, it's provided "as is" without warranties. The author is not liable for any damages that might occur from its use.
-
-- **Use at own risk**
-- **Always back up important data** before installing a modified Windows version
-
-## 📜 License
+## License
 
 This project is licensed under the [GPL-3.0 License](https://github.com/itsNileshHere/Windows-ISO-Debloater/blob/main/LICENSE).

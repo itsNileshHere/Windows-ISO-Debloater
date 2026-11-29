@@ -1,7 +1,7 @@
 # Windows ISO Debloater
 # Author: itsNileshHere
 # Date: 2023-11-21
-# Description: A simple PSscript to modify windows iso file. For more info check README.md
+# Description: PowerShell script for customizing Windows installation media.
 
 param(
     [switch]$noPrompt,
@@ -11,7 +11,6 @@ param(
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
-    [ValidateSet("yes", "no")]$OnedriveRemove = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
     [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
@@ -85,7 +84,7 @@ Write-Host "`n*Important Notes: " -ForegroundColor Yellow
 Write-Host "  1. Some prompts will appear during the process."
 Write-Host "  2. Administrative privileges are required to run this script."
 Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. To whitelist a package, open the script and comment out the corresponding Packagename."
+Write-Host "  4. To keep an AppX package, comment out its matching pattern in the script."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
@@ -857,16 +856,19 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
-$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Recommended: Removes optional Windows features"
-$DoOnedriveRemove = Get-ParameterValue -ParameterValue $OnedriveRemove -DefaultValue $true -Question "Remove OneDrive?" -Description "Optional: Completely removes OneDrive"
-$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass TPM check?" -Description "Only if needed for older hardware"
+$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
+$DoAIRemove = $false
+if ($buildNumber -ge 22000) {
+    $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
+}
+$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass Windows Setup hardware checks?" -Description "Default: No. Optional LabConfig overrides; hardware remains unsupported if it does not meet requirements."
 $DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEncryption -DefaultValue $true -Question "Prevent automatic Device Encryption?" -Description "Default: Yes. Does not decrypt already-encrypted drives."
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
-# Comment out the package don't wanna remove
+# To keep an AppX package, comment out its matching pattern below.
 $appxPatternsToRemove = @(
     "Microsoft.Microsoft3DViewer*",             # 3DViewer
     "Microsoft.WindowsAlarms*",                 # Alarms
@@ -1028,12 +1030,6 @@ if ($DoCapabilitiesRemove) {
 } else {
     Write-Log -msg "Skipped Features Removal"
 }
-
-# # Remove Recall (Have conflict with Explorer)
-# Write-Host "`nRemoving Recall..."
-# Write-Log -msg "Removing Recall"
-# dism /image:$installMountDir /Disable-Feature /FeatureName:'Recall' /Remove 2>&1 | Write-Log
-# Write-Host "Done"
 
 
 # Remove AI components
@@ -1232,7 +1228,7 @@ reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "AllowOnlineTips" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable Ads and Stuffs
+# Limit advertising personalization and consumer suggestions
 Write-Host -NoNewline ("  Disabling Ads and Stuffs".PadRight($statusColumn))
 Write-Log -msg "Disabling Ads and Stuffs"
 # Disable ad tailoring
@@ -1254,7 +1250,7 @@ reg add "HKLM\zNTUSER\Control Panel\Desktop" /v "MenuShowDelay" /t REG_SZ /d "20
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\MRT" /v "DontOfferThroughWUAU" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 # Disable Teams Auto installation
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-# Disable Outlook
+# Prevent the legacy Windows Mail app from running.
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
@@ -1269,16 +1265,16 @@ else {
     Write-Log -msg "Automatic Device Encryption policy was not modified"
 }
 
-# Disable OneDrive Stuffs
-Write-Host -NoNewline ("  Removing OneDrive Junks".PadRight($statusColumn))
-Write-Log -msg "Removing OneDrive Junks"
+# Apply OneDrive sync restrictions; OneDrive itself is not uninstalled.
+Write-Host -NoNewline ("  Restricting OneDrive sync and folder backup".PadRight($statusColumn))
+Write-Log -msg "Applying OneDrive sync restrictions"
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Run" /v "OneDriveSetup" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableLibrariesDefaultSaveToOneDrive" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableFileSyncNGSC" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\OneDrive" /v "KFMBlockOptIn" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable GameDVR
+# Disable GameDVR capture and related recording services
 Write-Host -NoNewline ("  Disabling GameDVR and Components".PadRight($statusColumn))
 Write-Log -msg "Disabling GameDVR and Components"
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v "AppCaptureEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1288,20 +1284,13 @@ reg add "HKLM\zSYSTEM\ControlSet001\Services\BcastDVRUserService" /v "Start" /t 
 reg add "HKLM\zSYSTEM\ControlSet001\Services\GameBarPresenceWriter" /v "Start" /t REG_DWORD /d 4 /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Remove Gamebar Popup
-# Courtesy: https://pastebin.com/EAABLssA by aveyo
-Write-Host -NoNewline ("  Removing Gamebar Popup".PadRight($statusColumn))
-Write-Log -msg "Removing Gamebar Popup"
+# Set the default user's automatic Game Mode preference
+Write-Host -NoNewline ("  Setting Game Mode preference".PadRight($statusColumn))
+Write-Log -msg "Setting default Game Mode preference"
 reg add "HKLM\zNTUSER\Software\Microsoft\GameBar" /v "AutoGameModeEnabled" /t REG_DWORD /d 0 /f 2>&1 | Write-Log
-# Rest added as post install script. Somehow, implementing it directly on the image was causing corruption
 Write-Host "[DONE]" -ForegroundColor Green
 
-# # Configure GameBarFTServer (NA)
-# $packageKey = "HKLM\zSOFTWARE\Classes\PackagedCom\ClassIndex\{FD06603A-2BDF-4BB1-B7DF-5DC68F353601}"
-# $app = (Get-Item "Registry::$packageKey").PSChildName
-# reg add "HKLM\zSOFTWARE\Classes\PackagedCom\Package\$app\Server\0" /v "Executable" /t REG_SZ /d "systray.exe" /f 2>&1 | Write-Log
-
-# Enabling Local Account Creation
+# Configure OOBE account and network setup behavior
 Write-Host -NoNewline ("  Tweaking OOBE Settings".PadRight($statusColumn))
 Write-Log -msg "Tweaking OOBE Settings"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
@@ -1318,7 +1307,8 @@ if (Test-Path -Path $autounattendXmlPath) {
 }
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Prevents Chat Auto Installation
+# Hide the Windows Chat taskbar icon
+Write-Log -msg "Hiding the Windows Chat taskbar icon"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
@@ -1327,7 +1317,7 @@ Write-Host "[DONE]" -ForegroundColor Green
 # Optional Windows Setup hardware-check bypass.
 # This does not make unsupported hardware supported or change Microsoft's requirements.
 if ($DoTPMBypass) {
-    Write-Host (`"`n[INFO] Applying Windows Setup hardware-check bypass...`") -ForegroundColor Cyan
+    Write-Host "[INFO] Applying Windows Setup hardware-check bypass..." -ForegroundColor Cyan
     Write-Host "  Windows may install on unsupported hardware; compatibility and update support are not guaranteed." -ForegroundColor Yellow
     Write-Log -msg "Applying optional Windows Setup hardware-check bypass"
 
@@ -1343,11 +1333,16 @@ if ($DoTPMBypass) {
     $ProgressPreference = 'SilentlyContinue'
     $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
     $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
+    $bootImageMounted = $false
     $systemHiveLoaded = $false
+    $labConfigApplied = $false
+    $hiveUnloadSucceeded = $true
+    $bootUnmountSucceeded = $true
 
     try {
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
         Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        $bootImageMounted = $true
 
         $regOutput = & reg.exe load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1
         $regExitCode = $LASTEXITCODE
@@ -1365,10 +1360,11 @@ if ($DoTPMBypass) {
                 throw "Failed to set LabConfig value '$valueName' (exit code $regExitCode)."
             }
         }
+
+        $labConfigApplied = $true
     }
     catch {
         Write-Log -msg "Failed to apply Windows Setup hardware-check bypass: $_"
-        throw
     }
     finally {
         if ($systemHiveLoaded) {
@@ -1376,14 +1372,60 @@ if ($DoTPMBypass) {
             $regExitCode = $LASTEXITCODE
             $regOutput | Write-Log
             if ($regExitCode -ne 0) {
+                $hiveUnloadSucceeded = $false
                 Write-Log -msg "Failed to unload boot.wim SYSTEM registry hive (exit code $regExitCode)."
+            }
+        }
+
+        if ($bootImageMounted -and $hiveUnloadSucceeded) {
+            try {
+                if ($labConfigApplied) {
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+                }
+                else {
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                }
+                $bootImageMounted = $false
+            }
+            catch {
+                $bootUnmountSucceeded = $false
+                Write-Log -msg "Failed to unmount boot.wim after the TPM bypass attempt: $_"
             }
         }
 
         $ProgressPreference = 'Continue'
     }
 
-    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+    if (-not $labConfigApplied -or -not $hiveUnloadSucceeded -or -not $bootUnmountSucceeded -or $bootImageMounted) {
+        Write-Host "[ERROR] TPM bypass failed; ISO creation has been aborted." -ForegroundColor Red
+        Write-Log -msg "TPM bypass failed; aborting ISO creation."
+
+        # Discard the partially modified installation image rather than exporting an incomplete ISO.
+        try {
+            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
+        }
+        catch {
+            Write-Log -msg "Failed to discard the installation image after TPM bypass failure: $_"
+        }
+
+        try {
+            Dismount-DiskImage -ImagePath $isoFilePath -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Write-Log -msg "Failed to dismount the source ISO after TPM bypass failure: $_"
+        }
+
+        try {
+            Remove-TempFiles
+        }
+        catch {
+            Write-Log -msg "Workspace preserved after TPM bypass failure: $_"
+        }
+
+        Pause
+        Exit 1
+    }
+
     Write-Host "[OK] Windows Setup hardware-check bypass applied" -ForegroundColor Green
     Write-Log -msg "Windows Setup hardware-check bypass applied to boot.wim"
 }

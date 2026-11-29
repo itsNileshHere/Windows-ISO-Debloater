@@ -465,112 +465,6 @@ function Remove-TempFiles {
     Remove-Item $transcript -Force -ErrorAction SilentlyContinue
 }
 
-# Set Ownership Permissions
-function Set-Ownership {
-    param([string]$Path, [string[]]$Registry)
-    if ($Path) {
-        try {
-            $FullPath = [System.IO.Path]::GetFullPath($Path)
-            if (-not (Test-Path -Path $FullPath)) { return $true }
-            $IsFolder = (Get-Item $FullPath).PSIsContainer
-
-            # Try ACL method
-            try {
-                $Acl = Get-Acl $FullPath
-                $Acl.SetOwner([System.Security.Principal.NTAccount]"Administrators")
-                $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                $AccessRule = New-Object System.Security.AccessControl.FileSystemAccessRule($CurrentUser, "FullControl", $(if ($IsFolder) {"ContainerInherit,ObjectInherit"} else {"None"}), "None", "Allow")
-                $Acl.SetAccessRule($AccessRule)
-                Set-Acl -Path $FullPath -AclObject $Acl
-
-                if ($IsFolder) { Get-ChildItem -Path $FullPath -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                        try { $ChildAcl = Get-Acl $_.FullName
-                            $ChildAcl.SetOwner([System.Security.Principal.NTAccount]"Administrators")
-                            $ChildAcl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($CurrentUser, "FullControl", "Allow")))
-                            Set-Acl -Path $_.FullName -AclObject $ChildAcl
-                        }
-                        catch {}
-                    }
-                }
-                Write-Log -msg "[ACL] Set ownership for: $FullPath"
-                return $true
-            }
-
-            # Fallback to icals
-            catch { Write-Log -msg "ACL method failed for: $FullPath"
-                try {
-                    & icacls.exe "$FullPath" /setowner "Administrators" /T /C 2>&1 | Out-Null
-                    & icacls.exe "$FullPath" /grant "${CurrentUser}:(F)" /T /C 2>&1 | Out-Null
-                    & icacls.exe "$FullPath" /grant "Administrators:(F)" /T /C 2>&1 | Out-Null
-                    Write-Log -msg "[icacls] Set ownership for: $FullPath"
-                    return $true
-                }
-                catch { Write-Log -msg "icacls fallback failed for: $FullPath - $($_.Exception.Message)"; return $false }
-            }
-        }
-        catch { Write-Log -msg "Failed to own path: $Path - $($_.Exception.Message)"; return $false }
-    }
-    if ($Registry) {
-        try {
-            $sid = (New-Object System.Security.Principal.NTAccount("BUILTIN\Administrators")).Translate([System.Security.Principal.SecurityIdentifier])
-            $rule = New-Object System.Security.AccessControl.RegistryAccessRule("Administrators", "FullControl", "ContainerInherit", "None", "Allow")
-            foreach ($keyPath in $Registry) {
-                try {
-                    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)
-                    if ($key) { $acl = $key.GetAccessControl()
-                        $acl.SetOwner($sid)
-                        $key.SetAccessControl($acl)
-                        $key.Close()
-                        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions)
-                        if ($key) { $acl = $key.GetAccessControl()
-                            $acl.SetAccessRule($rule)
-                            $key.SetAccessControl($acl)
-                            $key.Close()
-                            Write-Log -msg "Set ownership for registry: $keyPath"
-                        }
-                    } else { Write-Log -msg "Unable to open reg-key: $keyPath" }
-                } catch {}
-            }
-            return $true
-        } catch { Write-Log -msg "Failed to own reg-key: $($_.Exception.Message)"; return $false }
-    }
-    return $false
-}
-
-# Force Remove Function
-function Set-OwnAndRemove {
-    param([Parameter(Mandatory=$true)][string]$Path)
-    try {
-        $FullPath = [System.IO.Path]::GetFullPath($Path)
-        if (-not (Test-Path -Path $FullPath)) { return $true }
-        try {
-            $ownershipResult = Set-Ownership -Path $Path
-            if (-not $ownershipResult) { throw "ACL method failed" }
-            Remove-Item -Path $FullPath -Force -Recurse -ErrorAction Stop
-            Write-Log -msg "Removed with ACL: $FullPath"
-            return $true
-        } catch {
-            Write-Log -msg "ACL method failed for: $FullPath"
-            try {
-                $IsFolder = (Get-Item $FullPath -ErrorAction Stop).PSIsContainer
-                $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                if($IsFolder) { takeown /F "$FullPath" /R /D Y 2>&1 | Write-Log }
-                else { takeown /F "$FullPath" /A 2>&1 | Write-Log }
-                foreach ($Perm in @("*S-1-5-32-544:F", "System:F", "Administrators:F", "$CurrentUser`:F")) {
-                    try {
-                        if($IsFolder) { icacls "$FullPath" /grant:R "$Perm" /T /C 2>&1 | Write-Log }
-                        else { icacls "$FullPath" /grant:R "$Perm" 2>&1 | Write-Log }
-                        if ($LASTEXITCODE -eq 0) { break }
-                    } catch { continue }
-                }
-                Remove-Item -Path $FullPath -Force -Recurse -ErrorAction Stop
-                Write-Log -msg "Removed with icacls: $FullPath"
-                return $true
-            } catch { Write-Log -msg "Failed to remove: $FullPath - $($_.Exception.Message)"; return $false }
-        }
-    } catch { Write-Log -msg "Error processing path: $Path - $($_.Exception.Message)"; return $false }
-}
-
 # Function to check internet connection
 function Test-InternetConnection {
     param (
@@ -1141,21 +1035,6 @@ if ($DoCapabilitiesRemove) {
 # dism /image:$installMountDir /Disable-Feature /FeatureName:'Recall' /Remove 2>&1 | Write-Log
 # Write-Host "Done"
 
-# # Remove OutlookPWA
-# Write-Host "`nRemoving Outlook..." -ForegroundColor Cyan
-# Write-Log -msg "Removing OutlookPWA"
-# Get-ChildItem "$installMountDir\Windows\WinSxS\amd64_microsoft-windows-outlookpwa*" -Directory | ForEach-Object { Set-OwnAndRemove -Path $_.FullName } 2>&1 | Write-Log
-# Write-Host "Done" -ForegroundColor Green
-
-# Setting Permissions
-function Enable-Privilege {
-    param([ValidateSet('SeAssignPrimaryTokenPrivilege', 'SeAuditPrivilege', 'SeBackupPrivilege', 'SeChangeNotifyPrivilege', 'SeCreateGlobalPrivilege', 'SeCreatePagefilePrivilege', 'SeCreatePermanentPrivilege', 'SeCreateSymbolicLinkPrivilege', 'SeCreateTokenPrivilege', 'SeDebugPrivilege', 'SeEnableDelegationPrivilege', 'SeImpersonatePrivilege', 'SeIncreaseBasePriorityPrivilege', 'SeIncreaseQuotaPrivilege', 'SeIncreaseWorkingSetPrivilege', 'SeLoadDriverPrivilege', 'SeLockMemoryPrivilege', 'SeMachineAccountPrivilege', 'SeManageVolumePrivilege', 'SeProfileSingleProcessPrivilege', 'SeRelabelPrivilege', 'SeRemoteShutdownPrivilege', 'SeRestorePrivilege', 'SeSecurityPrivilege', 'SeShutdownPrivilege', 'SeSyncAgentPrivilege', 'SeSystemEnvironmentPrivilege', 'SeSystemProfilePrivilege', 'SeSystemtimePrivilege', 'SeTakeOwnershipPrivilege', 'SeTcbPrivilege', 'SeTimeZonePrivilege', 'SeTrustedCredManAccessPrivilege', 'SeUndockPrivilege', 'SeUnsolicitedInputPrivilege')]$Privilege, $ProcessId = $pid, [Switch]$Disable)
-    $def = @'
-    using System;using System.Runtime.InteropServices;public class AdjPriv{[DllImport("advapi32.dll",ExactSpelling=true,SetLastError=true)]internal static extern bool AdjustTokenPrivileges(IntPtr htok,bool disall,ref TokPriv1Luid newst,int len,IntPtr prev,IntPtr relen);[DllImport("advapi32.dll",ExactSpelling=true,SetLastError=true)]internal static extern bool OpenProcessToken(IntPtr h,int acc,ref IntPtr phtok);[DllImport("advapi32.dll",SetLastError=true)]internal static extern bool LookupPrivilegeValue(string host,string name,ref long pluid);[StructLayout(LayoutKind.Sequential,Pack=1)]internal struct TokPriv1Luid{public int Count;public long Luid;public int Attr;}public static bool EnablePrivilege(long processHandle,string privilege,bool disable){var tp=new TokPriv1Luid();tp.Count=1;tp.Attr=disable?0:2;IntPtr htok=IntPtr.Zero;if(!OpenProcessToken(new IntPtr(processHandle),0x28,ref htok))return false;if(!LookupPrivilegeValue(null,privilege,ref tp.Luid))return false;return AdjustTokenPrivileges(htok,false,ref tp,0,IntPtr.Zero,IntPtr.Zero);}}
-'@
-    (Add-Type $def -PassThru -EA SilentlyContinue)[0]::EnablePrivilege((Get-Process -id $ProcessId).Handle, $Privilege, $Disable)
-}
-Enable-Privilege SeTakeOwnershipPrivilege | Out-Null
 
 # Remove AI components
 if ($buildNumber -ge 22000) {
@@ -1292,9 +1171,6 @@ reg load HKLM\zDEFAULT "$installMountDir\Windows\System32\config\default" 2>&1 |
 reg load HKLM\zNTUSER "$installMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
 reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
 reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-
-# Setting Permissions
-Set-Ownership -Registry @("zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications") | Out-Null
 
 Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 
@@ -1443,7 +1319,6 @@ if (Test-Path -Path $autounattendXmlPath) {
 Write-Host "[DONE]" -ForegroundColor Green
 
 # Prevents Chat Auto Installation
-reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications" /v "ConfigureChatAutoInstall" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 

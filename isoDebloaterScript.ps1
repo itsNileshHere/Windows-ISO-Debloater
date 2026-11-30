@@ -912,12 +912,12 @@ $appxPatternsToRemove = @(
     "Microsoft.XboxSpeechToTextOverlay",            # Xbox speech-to-text overlay
     "Microsoft.YourPhone",                          # Phone Link
     "Microsoft.ZuneMusic",                          # Media Player
-    "Microsoft.ZuneVideo",                          # Movies & TV
+    "Microsoft.ZuneVideo",                           # Movies & TV
     "MicrosoftCorporationII.MicrosoftFamily",       # Microsoft Family
     "MicrosoftCorporationII.QuickAssist",           # Quick Assist
     "MicrosoftTeams",                               # Teams (legacy)
     "MicrosoftWindows.Client.WebExperience",        # Windows Widgets and web UI
-    "MicrosoftWindows.CrossDevice",                # Cross-device experience
+    "MicrosoftWindows.CrossDevice",                 # Cross-device experience
     "MSTeams",                                      # Teams
     "Windows.CBSPreview"                            # CBS Preview
 

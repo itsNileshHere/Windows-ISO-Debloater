@@ -999,14 +999,7 @@ function Remove-Packages {
     }
     catch {
         Write-Log -msg "Failed to enumerate $PackageType objects: $($_.Exception.Message)"
-        for ($i = 0; $i -lt $Patterns.Count; $i++) {
-            $displayName = $Patterns[$i].TrimEnd('*')
-            $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
-            $initialOutput = "  $counter $displayName"
-            Write-Host $initialOutput -NoNewline
-            $padding = [Math]::Max(1, $StatusColumn - $initialOutput.Length)
-            Write-Host "$(' ' * $padding)[ERROR]" -ForegroundColor Red
-        }
+        Write-Host "  [ERROR] Failed to enumerate $PackageType objects." -ForegroundColor Red
         return
     }
 
@@ -1055,11 +1048,22 @@ function Remove-Packages {
     $removedUnique = 0
     $failedUnique = 0
 
-    # Remove each matched object once, even if several patterns matched it.
-    foreach ($candidate in $candidates.Values) {
+    # Remove each matched object once, and report its result immediately.
+    $candidateNames = @($candidates.Keys | Sort-Object)
+    $candidateCount = $candidateNames.Count
+    $candidateIndex = 0
+
+    foreach ($candidateName in $candidateNames) {
+        $candidate = $candidates[$candidateName]
+        $candidateIndex++
+        $counter = "[{0}/{1}]" -f $candidateIndex, $candidateCount
+        $initialOutput = "  $counter $($candidate.Name)"
+        Write-Host $initialOutput -NoNewline
+
         try {
             & $cfg.RemoveCommand $candidate.Item 2>&1 | Write-Log
             $removedUnique++
+            Write-Host " [REMOVED]" -ForegroundColor Green
 
             foreach ($patternIndex in $candidate.PatternIndexes) {
                 $patternResults[$patternIndex].Removed++
@@ -1067,6 +1071,7 @@ function Remove-Packages {
         }
         catch {
             $failedUnique++
+            Write-Host " [FAILED]" -ForegroundColor Red
             Write-Log -msg "Removing $($cfg.LogPrefix) '$($candidate.Name)' failed: $($_.Exception.Message)"
 
             foreach ($patternIndex in $candidate.PatternIndexes) {
@@ -1075,34 +1080,7 @@ function Remove-Packages {
         }
     }
 
-    # Preserve the pattern-oriented progress display while showing useful
-    # counts for matches, successful removals, failures, and absent patterns.
-    for ($i = 0; $i -lt $patternResults.Count; $i++) {
-        $result = $patternResults[$i]
-        $displayName = $result.Pattern.TrimEnd('*')
-        $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
-        $initialOutput = "  $counter $displayName"
-        Write-Host $initialOutput -NoNewline
-
-        $padding = [Math]::Max(1, $StatusColumn - $initialOutput.Length)
-        $spaces = ' ' * $padding
-
-        if ($result.Matches -eq 0) {
-            Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow
-        }
-        elseif ($result.Failed -gt 0 -and $result.Removed -gt 0) {
-            Write-Host "$spaces[PARTIAL: $($result.Removed)/$($result.Matches) removed, $($result.Failed) failed]" -ForegroundColor Yellow
-        }
-        elseif ($result.Failed -gt 0) {
-            Write-Host "$spaces[FAILED: $($result.Failed)/$($result.Matches)]" -ForegroundColor Red
-        }
-        else {
-            Write-Host "$spaces[REMOVED: $($result.Removed)/$($result.Matches)]" -ForegroundColor Green
-        }
-    }
-
-    $absentPatterns = @($patternResults | Where-Object { $_.Matches -eq 0 }).Count
-    Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed; $absentPatterns patterns not found."
+    Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed."
 }
 $allPatterns = $appxPatternsToRemove + $capabilitiesToRemove + $windowsPackagesToRemove
 $maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum

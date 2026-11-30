@@ -1468,6 +1468,7 @@ Write-Host "[DONE]" -ForegroundColor Green
 # Configure OOBE account and network setup behavior
 Write-Host -NoNewline ("  Tweaking OOBE Settings".PadRight($statusColumn))
 Write-Log -msg "Tweaking OOBE Settings"
+# Prevent the privacy settings experience from launching for new users on first sign-in.
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNRO" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNROGatherOptions" /t REG_DWORD /d "1" /f 2>&1 | Write-Log

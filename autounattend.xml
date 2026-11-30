@@ -22,6 +22,8 @@
                 <HideEULAPage>false</HideEULAPage>
                 <!-- Skip "I don't have internet" page -->
                 <NetworkLocation>Home</NetworkLocation>
+                <!-- Disable Express settings during OOBE. -->
+                <ProtectYourPC>3</ProtectYourPC>
                 <!-- Skip Microsoft account setup -->
                 <SkipMachineOOBE>false</SkipMachineOOBE>
             </OOBE>

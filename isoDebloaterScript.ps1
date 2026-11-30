@@ -871,7 +871,6 @@ $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $tr
 # To keep an AppX package, comment out its matching pattern below.
 $appxPatternsToRemove = @(
     "Microsoft.Microsoft3DViewer",             # 3DViewer
-    "Microsoft.WindowsAlarms",                 # Alarms
     "Microsoft.BingNews",                      # Bing News
     "Microsoft.BingSearch",                    # Bing Search
     "Microsoft.BingWeather",                   # Bing Weather (Removing Breaks Widgets)
@@ -900,7 +899,7 @@ $appxPatternsToRemove = @(
     "Microsoft.SkypeApp",                      # Skype
     "Microsoft.MicrosoftStickyNotes",          # Sticky Notes
     "Microsoft.MicrosoftSolitaireCollection",  # SolitaireCollection
-    # "Microsoft.WindowsSoundRecorder",          # SoundRecorder
+    "Microsoft.WindowsSoundRecorder",          # SoundRecorder
     "MicrosoftTeams",                          # Teams_old
     "MSTeams",                                 # Teams
     "Microsoft.Windows.Teams",                 # Teams
@@ -911,10 +910,20 @@ $appxPatternsToRemove = @(
     "Microsoft.XboxApp",                       # Xbox(Win10)
     "Microsoft.XboxGameOverlay",               # XboxGameOverlay
     "Microsoft.XboxGamingOverlay",             # XboxGamingOverlay
-    # "Microsoft.XboxIdentityProvider",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
     "Microsoft.XboxSpeechToTextOverlay",       # XboxSpeechToTextOverlay
-    "Microsoft.Xbox.TCUI"                      # XboxTitleCallableUI
-    # "Microsoft.SecHealthUI"                    # Windows Security (Caution)
+    "Microsoft.WindowsCalculator",             # Calculator
+    "Microsoft.WindowsNotepad",                # New notepad
+    "Microsoft.WindowsStore",                  # MS Store service
+    "Microsoft.StorePurchaseApp",              # Ms Store GUI app
+    "Microsoft.Xbox.TCUI",                     # XboxTitleCallableUI
+    "Microsoft.Paint",                         # MS Paint
+    "MicrosoftWindows.Client.WebExperience"    # Windows Widgets and web UI
+    # "Microsoft.WindowsAlarms",                 # Alarms
+    # "Microsoft.Windows.Photos",                # Photos
+    # "Microsoft.XboxIdentityProvider",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
+    # "Microsoft.ApplicationCompatibilityEnhancements"  # Compatability for older games and apps  (Caution)
+    # "Microsoft.SecHealthUI",                   # Windows Security (Caution)
+    # "Microsoft.WindowsCamera"                  # Camera
 )
 
 $capabilitiesToRemove = @(

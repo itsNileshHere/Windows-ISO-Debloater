@@ -869,90 +869,100 @@ $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $fa
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
 # To keep an AppX package, comment out its matching pattern below.
+# Match provisioned AppX packages by DisplayName (case-insensitive alphabetical order).
+# PackageName is kept internal and used only as the DISM removal identifier.
 $appxPatternsToRemove = @(
-    "Microsoft.Microsoft3DViewer",             # 3DViewer
-    "Microsoft.BingNews",                      # Bing News
-    "Microsoft.BingSearch",                    # Bing Search
-    "Microsoft.BingWeather",                   # Bing Weather (Removing Breaks Widgets)
-    "Windows.CBSPreview",                      # CBS Preview
-    "Clipchamp.Clipchamp",                     # Clipchamp
-    "Microsoft.549981C3F5F10",                 # Cortana
-    "MicrosoftWindows.CrossDevice",            # CrossDevice
-    "Microsoft.Windows.DevHome",               # DevHome
-    "MicrosoftCorporationII.MicrosoftFamily",  # Family
-    "Microsoft.WindowsFeedbackHub",            # FeedbackHub
-    "Microsoft.GetHelp",                       # GetHelp
-    "Microsoft.Getstarted",                    # GetStarted
-    "Microsoft.WindowsCommunicationsapps",     # Mail
-    "Microsoft.WindowsMaps",                   # Maps
-    "Microsoft.MixedReality.Portal",           # MixedReality
-    "Microsoft.ZuneMusic",                     # Music
-    "Microsoft.MicrosoftOfficeHub",            # OfficeHub
-    "Microsoft.Office.OneNote",                # OneNote
-    "Microsoft.OutlookForWindows",             # Outlook
-    "Microsoft.MSPaint",                       # Paint3D(Windows10)
-    "Microsoft.People",                        # People
-    "Microsoft.Windows.PeopleExperienceHost",  # PeopleExperienceHost
-    "Microsoft.YourPhone",                     # Phone
-    "Microsoft.PowerAutomateDesktop",          # PowerAutomate
-    "MicrosoftCorporationII.QuickAssist",      # QuickAssist
-    "Microsoft.SkypeApp",                      # Skype
-    "Microsoft.MicrosoftStickyNotes",          # Sticky Notes
-    "Microsoft.MicrosoftSolitaireCollection",  # SolitaireCollection
-    "Microsoft.WindowsSoundRecorder",          # SoundRecorder
-    "MicrosoftTeams",                          # Teams_old
-    "MSTeams",                                 # Teams
-    "Microsoft.Windows.Teams",                 # Teams
-    "Microsoft.Todos",                         # Todos
-    "Microsoft.ZuneVideo",                     # Video
-    "Microsoft.Wallet",                        # Wallet
-    "Microsoft.GamingApp",                     # Xbox
-    "Microsoft.XboxApp",                       # Xbox(Win10)
-    "Microsoft.XboxGameOverlay",               # XboxGameOverlay
-    "Microsoft.XboxGamingOverlay",             # XboxGamingOverlay
-    "Microsoft.XboxSpeechToTextOverlay",       # XboxSpeechToTextOverlay
-    "Microsoft.WindowsCalculator",             # Calculator
-    "Microsoft.WindowsNotepad",                # New notepad
-    "Microsoft.WindowsStore",                  # MS Store service
-    "Microsoft.StorePurchaseApp",              # Ms Store GUI app
-    "Microsoft.Xbox.TCUI",                     # XboxTitleCallableUI
-    "Microsoft.Paint",                         # MS Paint
-    "MicrosoftWindows.Client.WebExperience"    # Windows Widgets and web UI
-    # "Microsoft.WindowsAlarms",                 # Alarms
-    # "Microsoft.Windows.Photos",                # Photos
-    # "Microsoft.XboxIdentityProvider",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
-    # "Microsoft.ApplicationCompatibilityEnhancements"  # Compatability for older games and apps  (Caution)
-    # "Microsoft.SecHealthUI",                   # Windows Security (Caution)
-    # "Microsoft.WindowsCamera"                  # Camera
+    "Clipchamp.Clipchamp",                          # Clipchamp
+    "Microsoft.549981C3F5F10",                      # Cortana
+    "Microsoft.BingNews",                           # Bing News
+    "Microsoft.BingSearch",                         # Bing Search
+    "Microsoft.BingWeather",                        # Bing Weather (removing breaks Widgets)
+    "Microsoft.GamingApp",                          # Xbox
+    "Microsoft.GetHelp",                            # Get Help
+    "Microsoft.Getstarted",                         # Get Started
+    "Microsoft.Microsoft3DViewer",                  # 3D Viewer
+    "Microsoft.MicrosoftOfficeHub",                 # Office Hub
+    "Microsoft.MicrosoftSolitaireCollection",       # Solitaire Collection
+    "Microsoft.MicrosoftStickyNotes",               # Sticky Notes
+    "Microsoft.MixedReality.Portal",                # Mixed Reality Portal
+    "Microsoft.MSPaint",                            # Paint 3D (Windows 10)
+    "Microsoft.Office.OneNote",                     # OneNote
+    "Microsoft.OutlookForWindows",                  # Outlook
+    "Microsoft.Paint",                              # Paint
+    "Microsoft.People",                             # People
+    "Microsoft.PowerAutomateDesktop",               # Power Automate
+    "Microsoft.SkypeApp",                           # Skype
+    "Microsoft.StorePurchaseApp",                   # Microsoft Store app
+    "Microsoft.Todos",                              # To Do
+    "Microsoft.Wallet",                             # Wallet
+    "Microsoft.Windows.DevHome",                    # Dev Home
+    "Microsoft.Windows.Teams",                      # Teams
+    "Microsoft.WindowsCalculator",                  # Calculator
+    "Microsoft.WindowsCommunicationsapps",         # Mail and Calendar
+    "Microsoft.WindowsFeedbackHub",                 # Feedback Hub
+    "Microsoft.WindowsMaps",                        # Maps
+    "Microsoft.WindowsNotepad",                     # Notepad
+    "Microsoft.Windows.PeopleExperienceHost",       # People Experience Host
+    "Microsoft.WindowsSoundRecorder",               # Sound Recorder
+    "Microsoft.WindowsStore",                       # Microsoft Store service
+    "Microsoft.Xbox.TCUI",                          # Xbox Title Callable UI
+    "Microsoft.XboxApp",                            # Xbox app (Windows 10)
+    "Microsoft.XboxGameOverlay",                    # Xbox Game Overlay
+    "Microsoft.XboxGamingOverlay",                  # Xbox Game Bar
+    "Microsoft.XboxSpeechToTextOverlay",            # Xbox speech-to-text overlay
+    "Microsoft.YourPhone",                          # Phone Link
+    "Microsoft.ZuneMusic",                          # Media Player
+    "Microsoft.ZuneVideo",                          # Movies & TV
+    "MicrosoftCorporationII.MicrosoftFamily",       # Microsoft Family
+    "MicrosoftCorporationII.QuickAssist",           # Quick Assist
+    "MicrosoftTeams",                               # Teams (legacy)
+    "MicrosoftWindows.Client.WebExperience",        # Windows Widgets and web UI
+    "MicrosoftWindows.CrossDevice",                # Cross-device experience
+    "MSTeams",                                      # Teams
+    "Windows.CBSPreview"                            # CBS Preview
+
+    # Optional packages (disabled by default; uncomment to include).
+    # "Microsoft.ApplicationCompatibilityEnhancements", # Compatibility for older games and apps (caution)
+    # "Microsoft.SecHealthUI",                          # Windows Security (caution)
+    # "Microsoft.WindowsAlarms",                        # Alarms
+    # "Microsoft.WindowsCamera",                        # Camera
+    # "Microsoft.Windows.Photos",                        # Photos
+    # "Microsoft.XboxIdentityProvider"                   # Xbox Identity Provider (removal may break some Xbox games)
 )
 
+# Windows capabilities to remove (case-insensitive alphabetical order).
 $capabilitiesToRemove = @(
+    "App.StepsRecorder*",
     "Browser.InternetExplorer*",
     "Internet-Explorer*",
-    "App.StepsRecorder*",
     "Language.Handwriting~~~$langCode*",
     "Language.OCR~~~$langCode*",
     "Language.Speech~~~$langCode*",
     "Language.TextToSpeech~~~$langCode*",
-    "Microsoft.Windows.WordPad*",
     "MathRecognizer*",
+    "Media.WindowsMediaPlayer*",
     "Microsoft.Windows.PowerShell.ISE*",
-    # "Hello.Face*",                                # Removing Breaks Windows-Hello
-    "Media.WindowsMediaPlayer*"
+    "Microsoft.Windows.WordPad*"
+
+    # Optional capability (disabled by default; uncomment to include).
+    # "Hello.Face*" # Removing may break Windows Hello
 )
 
+# Windows packages to remove (case-insensitive alphabetical order).
 $windowsPackagesToRemove = @(
     "Microsoft-Windows-InternetExplorer-Optional-Package*",
     "Microsoft-Windows-LanguageFeatures-Handwriting-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-OCR-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-Speech-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-TextToSpeech-$langCode-Package*",
-    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*",
-    "Microsoft-Windows-WordPad-FoD-Package*",
     "Microsoft-Windows-MediaPlayer-Package*",
+    "Microsoft-Windows-StepsRecorder-Package*",
     "Microsoft-Windows-TabletPCMath-Package*",
-    # "Microsoft-Windows-Hello-Face-Package",       # Removing Breaks Windows-Hello
-    "Microsoft-Windows-StepsRecorder-Package*"
+    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*",
+    "Microsoft-Windows-WordPad-FoD-Package*"
+
+    # Optional package (disabled by default; uncomment to include).
+    # "Microsoft-Windows-Hello-Face-Package" # Removing may break Windows Hello
 )
 
 function Remove-Packages {
@@ -1127,16 +1137,17 @@ if ($buildNumber -ge 22000) {
         Write-Log -msg "Removing AI components"
 
         # Remove AI Packages
+        # AI-related provisioned packages (case-insensitive alphabetical order).
         $AIpatterns = @(
-            "Microsoft.Windows.Copilot*",
             "Microsoft.Copilot*",
-            "MicrosoftWindows.Client.AIX*",
-            "MicrosoftWindows.Client.CoPilot*",
-            "MicrosoftWindows.Client.CoreAI*",
-            "Microsoft.Windows.Ai.Copilot.Provider*",
             "Microsoft.Edge.GameAssist*",
             "Microsoft.Office.ActionsServer*",
-            "Microsoft.WritingAssistant*"
+            "Microsoft.Windows.Ai.Copilot.Provider*",
+            "Microsoft.Windows.Copilot*",
+            "Microsoft.WritingAssistant*",
+            "MicrosoftWindows.Client.AIX*",
+            "MicrosoftWindows.Client.CoPilot*",
+            "MicrosoftWindows.Client.CoreAI*"
         )
         Write-Host "  - Removing Provisioned AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing Provisioned AI packages"
@@ -1489,6 +1500,12 @@ Write-Log -msg "Tweaking OOBE Settings"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNRO" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNROGatherOptions" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+
+# Disable the Microsoft Store source in WinGet without disabling WinGet itself.
+Write-Host -NoNewline ("  Disabling WinGet Microsoft Store source".PadRight($statusColumn))
+Write-Log -msg "Disabling WinGet Microsoft Store source"
+reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppInstaller" /v "EnableMicrosoftStoreSource" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+Write-Host "[DONE]" -ForegroundColor Green
 
 # Check if Autounattend.xml exists before copying
 if (Test-Path -Path $autounattendXmlPath) {

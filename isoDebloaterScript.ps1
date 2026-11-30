@@ -896,13 +896,13 @@ $appxPatternsToRemove = @(
     "Microsoft.Todos",                              # To Do
     "Microsoft.Wallet",                             # Wallet
     "Microsoft.Windows.DevHome",                    # Dev Home
+    "Microsoft.Windows.PeopleExperienceHost",       # People Experience Host
     "Microsoft.Windows.Teams",                      # Teams
     "Microsoft.WindowsCalculator",                  # Calculator
     "Microsoft.WindowsCommunicationsapps",         # Mail and Calendar
     "Microsoft.WindowsFeedbackHub",                 # Feedback Hub
     "Microsoft.WindowsMaps",                        # Maps
     "Microsoft.WindowsNotepad",                     # Notepad
-    "Microsoft.Windows.PeopleExperienceHost",       # People Experience Host
     "Microsoft.WindowsSoundRecorder",               # Sound Recorder
     "Microsoft.WindowsStore",                       # Microsoft Store service
     "Microsoft.Xbox.TCUI",                          # Xbox Title Callable UI

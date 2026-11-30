@@ -870,51 +870,51 @@ $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $tr
 
 # To keep an AppX package, comment out its matching pattern below.
 $appxPatternsToRemove = @(
-    "Microsoft.Microsoft3DViewer*",             # 3DViewer
-    "Microsoft.WindowsAlarms*",                 # Alarms
-    "Microsoft.BingNews*",                      # Bing News
-    "Microsoft.BingSearch*",                    # Bing Search
-    "Microsoft.BingWeather*",                   # Bing Weather (Removing Breaks Widgets)
-    "Windows.CBSPreview*",                      # CBS Preview
-    "Clipchamp.Clipchamp*",                     # Clipchamp
-    "Microsoft.549981C3F5F10*",                 # Cortana
-    "MicrosoftWindows.CrossDevice*",            # CrossDevice
-    "Microsoft.Windows.DevHome*",               # DevHome
-    "MicrosoftCorporationII.MicrosoftFamily*",  # Family
-    "Microsoft.WindowsFeedbackHub*",            # FeedbackHub
-    "Microsoft.GetHelp*",                       # GetHelp
-    "Microsoft.Getstarted*",                    # GetStarted
-    "Microsoft.WindowsCommunicationsapps*",     # Mail
-    "Microsoft.WindowsMaps*",                   # Maps
-    "Microsoft.MixedReality.Portal*",           # MixedReality
-    "Microsoft.ZuneMusic*",                     # Music
-    "Microsoft.MicrosoftOfficeHub*",            # OfficeHub
-    "Microsoft.Office.OneNote*",                # OneNote
-    "Microsoft.OutlookForWindows*",             # Outlook
-    "Microsoft.MSPaint*",                       # Paint3D(Windows10)
-    "Microsoft.People*",                        # People
-    "Microsoft.Windows.PeopleExperienceHost*",  # PeopleExperienceHost
-    "Microsoft.YourPhone*",                     # Phone
-    "Microsoft.PowerAutomateDesktop*",          # PowerAutomate
-    "MicrosoftCorporationII.QuickAssist*",      # QuickAssist
-    "Microsoft.SkypeApp*",                      # Skype
-    "Microsoft.MicrosoftStickyNotes*",          # Sticky Notes
-    "Microsoft.MicrosoftSolitaireCollection*",  # SolitaireCollection
-    # "Microsoft.WindowsSoundRecorder*",          # SoundRecorder
-    "MicrosoftTeams*",                          # Teams_old
-    "MSTeams*",                                 # Teams
-    "Microsoft.Windows.Teams*",                 # Teams
-    "Microsoft.Todos*",                         # Todos
-    "Microsoft.ZuneVideo*",                     # Video
-    "Microsoft.Wallet*",                        # Wallet
-    "Microsoft.GamingApp*",                     # Xbox
-    "Microsoft.XboxApp*",                       # Xbox(Win10)
-    "Microsoft.XboxGameOverlay*",               # XboxGameOverlay
-    "Microsoft.XboxGamingOverlay*",             # XboxGamingOverlay
-    # "Microsoft.XboxIdentityProvider*",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
-    "Microsoft.XboxSpeechToTextOverlay*",       # XboxSpeechToTextOverlay
-    "Microsoft.Xbox.TCUI*"                      # XboxTitleCallableUI
-    # "Microsoft.SecHealthUI*"                    # Windows Security (Caution)
+    "Microsoft.Microsoft3DViewer",             # 3DViewer
+    "Microsoft.WindowsAlarms",                 # Alarms
+    "Microsoft.BingNews",                      # Bing News
+    "Microsoft.BingSearch",                    # Bing Search
+    "Microsoft.BingWeather",                   # Bing Weather (Removing Breaks Widgets)
+    "Windows.CBSPreview",                      # CBS Preview
+    "Clipchamp.Clipchamp",                     # Clipchamp
+    "Microsoft.549981C3F5F10",                 # Cortana
+    "MicrosoftWindows.CrossDevice",            # CrossDevice
+    "Microsoft.Windows.DevHome",               # DevHome
+    "MicrosoftCorporationII.MicrosoftFamily",  # Family
+    "Microsoft.WindowsFeedbackHub",            # FeedbackHub
+    "Microsoft.GetHelp",                       # GetHelp
+    "Microsoft.Getstarted",                    # GetStarted
+    "Microsoft.WindowsCommunicationsapps",     # Mail
+    "Microsoft.WindowsMaps",                   # Maps
+    "Microsoft.MixedReality.Portal",           # MixedReality
+    "Microsoft.ZuneMusic",                     # Music
+    "Microsoft.MicrosoftOfficeHub",            # OfficeHub
+    "Microsoft.Office.OneNote",                # OneNote
+    "Microsoft.OutlookForWindows",             # Outlook
+    "Microsoft.MSPaint",                       # Paint3D(Windows10)
+    "Microsoft.People",                        # People
+    "Microsoft.Windows.PeopleExperienceHost",  # PeopleExperienceHost
+    "Microsoft.YourPhone",                     # Phone
+    "Microsoft.PowerAutomateDesktop",          # PowerAutomate
+    "MicrosoftCorporationII.QuickAssist",      # QuickAssist
+    "Microsoft.SkypeApp",                      # Skype
+    "Microsoft.MicrosoftStickyNotes",          # Sticky Notes
+    "Microsoft.MicrosoftSolitaireCollection",  # SolitaireCollection
+    # "Microsoft.WindowsSoundRecorder",          # SoundRecorder
+    "MicrosoftTeams",                          # Teams_old
+    "MSTeams",                                 # Teams
+    "Microsoft.Windows.Teams",                 # Teams
+    "Microsoft.Todos",                         # Todos
+    "Microsoft.ZuneVideo",                     # Video
+    "Microsoft.Wallet",                        # Wallet
+    "Microsoft.GamingApp",                     # Xbox
+    "Microsoft.XboxApp",                       # Xbox(Win10)
+    "Microsoft.XboxGameOverlay",               # XboxGameOverlay
+    "Microsoft.XboxGamingOverlay",             # XboxGamingOverlay
+    # "Microsoft.XboxIdentityProvider",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
+    "Microsoft.XboxSpeechToTextOverlay",       # XboxSpeechToTextOverlay
+    "Microsoft.Xbox.TCUI"                      # XboxTitleCallableUI
+    # "Microsoft.SecHealthUI"                    # Windows Security (Caution)
 )
 
 $capabilitiesToRemove = @(
@@ -962,7 +962,7 @@ function Remove-Packages {
     $config = @{
         'AppX' = @{
             GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop }
-            FilterProperty = 'PackageName'
+            FilterProperty = 'DisplayName'
             RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
             LogPrefix = 'AppX package'
         }
@@ -1030,15 +1030,23 @@ function Remove-Packages {
                 continue
             }
 
-            if (-not $candidates.ContainsKey($itemName)) {
-                $candidates[$itemName] = [PSCustomObject]@{
+            # DisplayName is the matching and presentation value; PackageName
+            # remains the internal unique identity required by DISM removal.
+            $identity = if ($PackageType -eq 'AppX') { [string]$item.PackageName } else { $itemName }
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                continue
+            }
+
+            if (-not $candidates.ContainsKey($identity)) {
+                $candidates[$identity] = [PSCustomObject]@{
                     Item = $item
                     Name = $itemName
+                    Identity = $identity
                     PatternIndexes = @()
                 }
             }
 
-            $candidate = $candidates[$itemName]
+            $candidate = $candidates[$identity]
             if ($candidate.PatternIndexes -notcontains $i) {
                 $candidate.PatternIndexes += $i
             }
@@ -1049,7 +1057,7 @@ function Remove-Packages {
     $failedUnique = 0
 
     # Remove each matched object once, and report its result immediately.
-    $candidateNames = @($candidates.Keys | Sort-Object)
+    $candidateNames = @($candidates.Keys | Sort-Object { $candidates[$_].Name })
     $candidateCount = $candidateNames.Count
     $candidateIndex = 0
 

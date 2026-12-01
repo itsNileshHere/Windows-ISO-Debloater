@@ -1189,6 +1189,7 @@ function Show-AppxSelectionDialog {
     $keepAll.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
     $keepAll.Tag = $list
     $keepAll.Add_Click({
+        param($sender, $eventArgs)
         $targetList = $sender.Tag
         for ($index = 0; $index -lt $targetList.Items.Count; $index++) { $targetList.SetItemChecked($index, $true) }
     })
@@ -1201,6 +1202,7 @@ function Show-AppxSelectionDialog {
     $recommended.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
     $recommended.Tag = $list
     $recommended.Add_Click({
+        param($sender, $eventArgs)
         $targetList = $sender.Tag
         $entries = $targetList.Tag
         for ($index = 0; $index -lt $entries.Count; $index++) {
@@ -1218,6 +1220,7 @@ function Show-AppxSelectionDialog {
     $clear.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
     $clear.Tag = $list
     $clear.Add_Click({
+        param($sender, $eventArgs)
         $targetList = $sender.Tag
         $entries = $targetList.Tag
         for ($index = 0; $index -lt $entries.Count; $index++) {

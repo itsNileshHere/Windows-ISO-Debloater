@@ -1068,9 +1068,9 @@ function Resolve-AppxDataFile {
         return (Get-Item -LiteralPath $localPath).FullName
     }
 
-    $cacheRoot = Join-Path -Path $script:WIDRoot -ChildPath "AppXData"
+    # A per-run cache avoids silently reusing stale catalogs after a script update.
+    $cacheRoot = Join-Path -Path (Join-Path -Path $script:WIDRoot -ChildPath "AppXData") -ChildPath $runId
     $cachePath = Join-Path -Path $cacheRoot -ChildPath $RelativePath
-    if (Test-Path -LiteralPath $cachePath -PathType Leaf) { return $cachePath }
 
     $cacheDirectory = Split-Path -Path $cachePath -Parent
     New-Item -ItemType Directory -Path $cacheDirectory -Force -ErrorAction Stop | Out-Null
@@ -1078,14 +1078,18 @@ function Resolve-AppxDataFile {
 
     foreach ($ref in @("main", "feature/appx-keep-profile")) {
         $url = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/$ref/$relativeUrlPath"
+        $downloadPath = "$cachePath.download"
         try {
-            Invoke-WebRequest -Uri $url -OutFile $cachePath -UseBasicParsing -ErrorAction Stop
-            if (Test-Path -LiteralPath $cachePath -PathType Leaf) {
-                Write-Log -msg "Downloaded AppX data file '$RelativePath' from repository ref '$ref'."
-                return $cachePath
+            Invoke-WebRequest -Uri $url -OutFile $downloadPath -UseBasicParsing -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) {
+                throw "Download completed without creating the expected file."
             }
+            Move-Item -LiteralPath $downloadPath -Destination $cachePath -Force -ErrorAction Stop
+            Write-Log -msg "Downloaded AppX data file '$RelativePath' from repository ref '$ref'."
+            return $cachePath
         }
         catch {
+            Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
             Write-Log -msg "Unable to download AppX data file '$RelativePath' from '$ref': $($_.Exception.Message)"
         }
     }

@@ -64,6 +64,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             $outputISO = [System.IO.Path]::GetFullPath($outputISO)
         }
     }
+    if ($AppxProfilePath -and -not [System.IO.Path]::IsPathRooted($AppxProfilePath)) {
+        $AppxProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $AppxProfilePath))
+    }
 
     $params = @()
     $PSBoundParameters.GetEnumerator() | ForEach-Object {
@@ -72,6 +75,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             # Use resolved paths for isoPath and outputISO
             if ($_.Key -eq 'isoPath' -and $isoPath) { $params += "-$($_.Key)", "`"$isoPath`"" }
             elseif ($_.Key -eq 'outputISO' -and $outputISO) { $params += "-$($_.Key)", "`"$outputISO`"" }
+            elseif ($_.Key -eq 'AppxProfilePath' -and $AppxProfilePath) { $params += "-$($_.Key)", "`"$AppxProfilePath`"" }
             else { $params += "-$($_.Key)", "`"$($_.Value)`"" }
         }
     }

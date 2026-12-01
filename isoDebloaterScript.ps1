@@ -18,6 +18,7 @@ param(
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$CapabilitiesMode = "",
     [string]$CapabilitiesProfilePath = "",
+    [ValidateSet("yes", "no")]$WindowsPackagesRemove = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
     [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
@@ -939,7 +940,8 @@ Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
 $DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
-$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove optional Windows capabilities and packages?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
+$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove optional Windows capabilities?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
+$DoWindowsPackagesRemove = Get-ParameterValue -ParameterValue $WindowsPackagesRemove -DefaultValue $false -Question "Remove low-level Windows packages?" -Description "Default: No. Runs the separate legacy pattern-based CBS package removal workflow."
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
     $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
@@ -2196,13 +2198,18 @@ if ($DoAppxRemove) {
     Write-Log -msg "Skipped AppX removal"
 }
 
-# Remove Windows capabilities using an inventory-driven keep profile, then process
-# the separate low-level Windows package list using its existing pattern workflow.
+# Remove Windows capabilities using their independent inventory/catalog/profile workflow.
 if ($DoCapabilitiesRemove) {
     Invoke-CapabilityRemovalWorkflow -MountPath $installMountDir -Language $langCode | Out-Null
+} else {
+    Write-Log -msg "Skipped Windows capability removal"
+}
+
+# Low-level CBS package removal is a separate opt-in workflow. Its legacy matcher is unchanged.
+if ($DoWindowsPackagesRemove) {
     Remove-Packages -Patterns $windowsPackagesToRemove -SectionTitle "Removing selected Windows packages:" -PackageType "WindowsPackage" -MountPath $installMountDir -StartIndex 1 -TotalCount $windowsPackagesToRemove.Count -StatusColumn $statusColumn
 } else {
-    Write-Log -msg "Skipped Windows capabilities and package removal"
+    Write-Log -msg "Skipped low-level Windows package removal"
 }
 
 

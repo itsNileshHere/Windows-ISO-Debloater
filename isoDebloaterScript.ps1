@@ -1,7 +1,7 @@
 # Windows ISO Debloater
 # Author: itsNileshHere
 # Date: 2023-11-21
-# Description: A simple PSscript to modify windows iso file. For more info check README.md
+# Description: PowerShell script for customizing Windows installation media.
 
 param(
     [switch]$noPrompt,
@@ -11,9 +11,9 @@ param(
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
-    [ValidateSet("yes", "no")]$OnedriveRemove = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
+    [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
     [ValidateSet("yes", "no")]$UserFoldersEnable = "",
     [ValidateSet("yes", "no")]$DriverIntegrate = "",
     [ValidateSet("yes", "no")]$ESDConvert = "",
@@ -44,8 +44,11 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
         }
     }
     if ($outputISO -and -not [System.IO.Path]::IsPathRooted($outputISO)) {
-        $outputISO = Join-Path -Path (Get-Location).Path -ChildPath $outputISO
-        $outputISO = [System.IO.Path]::GetFullPath($outputISO)
+        $outputDirectory = Split-Path -Path $outputISO -Parent
+        if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
+            $outputISO = Join-Path -Path (Get-Location).Path -ChildPath $outputISO
+            $outputISO = [System.IO.Path]::GetFullPath($outputISO)
+        }
     }
 
     $params = @()
@@ -81,7 +84,7 @@ Write-Host "`n*Important Notes: " -ForegroundColor Yellow
 Write-Host "  1. Some prompts will appear during the process."
 Write-Host "  2. Administrative privileges are required to run this script."
 Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. To whitelist a package, open the script and comment out the corresponding Packagename."
+Write-Host "  4. To keep an AppX package, comment out its matching pattern in the script."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
@@ -89,10 +92,17 @@ $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
 $scriptDirectory = "$PSScriptRoot"
 
-# Temporary workspace
-$script:WorkRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
-$logFilePath = Join-Path -Path $scriptDirectory -ChildPath 'script_log.txt'
-$transcript = "$env:TEMP\transcript_$(Get-Random).txt"
+# Temporary workspace and logs
+$script:WIDRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
+$script:WorkRoot = Join-Path -Path $script:WIDRoot -ChildPath 'Work'
+$script:LogRoot = Join-Path -Path $script:WIDRoot -ChildPath 'Logs'
+
+New-Item -ItemType Directory -Path $script:LogRoot -Force -ErrorAction Stop |
+    Out-Null
+
+$runId = "$(Get-Date -Format 'yyyyMMdd_HHmmss')_$([guid]::NewGuid().ToString('N'))"
+$logFilePath = Join-Path -Path $script:LogRoot -ChildPath "script_log_$runId.txt"
+$transcript = Join-Path -Path $script:LogRoot -ChildPath "transcript_$runId.txt"
 
 Start-Transcript $transcript -Append -ErrorAction SilentlyContinue 2>&1 | Out-Null
 
@@ -282,13 +292,72 @@ function Initialize-WorkDirectory {
 }
 
 
-# Function to invoke DISM commands if powershell fails
+# Run a PowerShell DISM cmdlet and fall back to native DISM when needed.
+# A failed fallback is terminating so the caller cannot continue with an incomplete operation.
 function Invoke-DismFailsafe {
-    param([scriptblock]$PS, [scriptblock]$Dism)
-    if ($useDISM -ieq "yes") {
-        & $Dism 2>&1 | Write-Log
-    } else {
-        try { & $PS 2>&1 | Write-Log } catch { & $Dism 2>&1 | Write-Log }
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock]$PS,
+
+        [Parameter(Mandatory)]
+        [scriptblock]$Dism
+    )
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    $powerShellFailure = $null
+
+    if ($useDISM -ine "yes") {
+        try {
+            $ErrorActionPreference = 'Stop'
+
+            $powerShellOutput = @(& $PS 2>&1)
+            if ($powerShellOutput.Count -gt 0) {
+                $powerShellOutput | Write-Log
+            }
+
+            return
+        }
+        catch {
+            $powerShellFailure = $_
+            Write-Log -msg "PowerShell DISM cmdlet failed; attempting native DISM fallback: $($_.Exception.Message)"
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+    }
+
+    try {
+        $ErrorActionPreference = 'Stop'
+
+        $dismOutput = @(& $Dism 2>&1)
+        $dismExitCode = $LASTEXITCODE
+
+        if ($dismOutput.Count -gt 0) {
+            $dismOutput | Write-Log
+        }
+
+        # DISM exit code 3010 means success; a restart is required.
+        if ($dismExitCode -notin @(0, 3010)) {
+            throw "DISM exited with code $dismExitCode."
+        }
+
+        if ($dismExitCode -eq 3010) {
+            Write-Log -msg "DISM completed successfully; restart is required (exit code 3010)."
+        }
+    }
+    catch {
+        $dismFailure = $_
+        $failureMessage = if ($powerShellFailure) {
+            "PowerShell cmdlet failed: $($powerShellFailure.Exception.Message). "
+        } else {
+            ""
+        }
+
+        throw "$failureMessage Native DISM operation failed: $($dismFailure.Exception.Message)"
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
     }
 }
 
@@ -322,123 +391,77 @@ function Get-ParameterValue {
     return Get-Confirmation -Question $Question -DefaultValue $DefaultValue -Description $Description
 }
 
+# Refuse to remove the workspace while DISM still has an image mounted inside it.
+function Assert-NoMountedImagesInWorkDirectory {
+    [CmdletBinding()]
+    param()
+
+    if (-not (Test-Path -LiteralPath $script:WorkRoot)) {
+        return
+    }
+
+    $dismOutput = & dism.exe /Get-MountedImageInfo /English 2>&1
+    $dismExitCode = $LASTEXITCODE
+    $dismText = $dismOutput | Out-String
+
+    if ($dismExitCode -ne 0) {
+        throw "Unable to verify DISM mounts before workspace cleanup. Exit code: $dismExitCode"
+    }
+
+    $mountMatches = [regex]::Matches(
+        $dismText,
+        '(?m)^\s*Mount Dir\s*:\s*(?<MountDir>[^\r\n]+)'
+    )
+
+    if ($mountMatches.Count -eq 0) {
+        if ($dismText -match '(?i)No mounted images') {
+            return
+        }
+
+        throw "Unable to interpret DISM mount information. Workspace cleanup was cancelled."
+    }
+
+    $workRoot = [System.IO.Path]::GetFullPath($script:WorkRoot).TrimEnd('\')
+
+    foreach ($match in $mountMatches) {
+        $rawMountPath = $match.Groups['MountDir'].Value.Trim()
+
+        if ([string]::IsNullOrWhiteSpace($rawMountPath)) {
+            throw "DISM returned an empty mount path. Workspace cleanup was cancelled."
+        }
+
+        try {
+            $mountPath = [System.IO.Path]::GetFullPath($rawMountPath).TrimEnd('\')
+        }
+        catch {
+            throw "Unable to normalize DISM mount path '$rawMountPath'. Workspace cleanup was cancelled."
+        }
+
+        $isInsideWorkRoot = (
+            $mountPath.Equals($workRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $mountPath.StartsWith("$workRoot\", [System.StringComparison]::OrdinalIgnoreCase)
+        )
+
+        if ($isInsideWorkRoot) {
+            throw "A DISM image is still registered under the WID work directory: '$mountPath'. The directory was preserved."
+        }
+    }
+}
+
 # Cleanup Function
 function Remove-TempFiles {
-    # Remove temporary workspace
+    # Remove temporary workspace only after confirming it contains no registered DISM mounts.
     if (Test-Path -LiteralPath $script:WorkRoot) {
-        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force 2>&1 | Write-Log
+        Assert-NoMountedImagesInWorkDirectory
+
+        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force -ErrorAction Stop
+        Write-Log -msg "Temporary workspace removed: $script:WorkRoot"
     }
 
     Stop-Transcript 2>&1 | Write-Log
     $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
-    Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
-    Remove-Item $transcript  -Force 2>&1 | Write-Log
-}
-
-# Set Ownership Permissions
-function Set-Ownership {
-    param([string]$Path, [string[]]$Registry)
-    if ($Path) {
-        try {
-            $FullPath = [System.IO.Path]::GetFullPath($Path)
-            if (-not (Test-Path -Path $FullPath)) { return $true }
-            $IsFolder = (Get-Item $FullPath).PSIsContainer
-
-            # Try ACL method
-            try {
-                $Acl = Get-Acl $FullPath
-                $Acl.SetOwner([System.Security.Principal.NTAccount]"Administrators")
-                $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                $AccessRule = New-Object System.Security.AccessControl.FileSystemAccessRule($CurrentUser, "FullControl", $(if ($IsFolder) {"ContainerInherit,ObjectInherit"} else {"None"}), "None", "Allow")
-                $Acl.SetAccessRule($AccessRule)
-                Set-Acl -Path $FullPath -AclObject $Acl
-
-                if ($IsFolder) { Get-ChildItem -Path $FullPath -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                        try { $ChildAcl = Get-Acl $_.FullName
-                            $ChildAcl.SetOwner([System.Security.Principal.NTAccount]"Administrators")
-                            $ChildAcl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($CurrentUser, "FullControl", "Allow")))
-                            Set-Acl -Path $_.FullName -AclObject $ChildAcl
-                        }
-                        catch {}
-                    }
-                }
-                Write-Log -msg "[ACL] Set ownership for: $FullPath"
-                return $true
-            }
-
-            # Fallback to icals
-            catch { Write-Log -msg "ACL method failed for: $FullPath"
-                try {
-                    & icacls.exe "$FullPath" /setowner "Administrators" /T /C 2>&1 | Out-Null
-                    & icacls.exe "$FullPath" /grant "${CurrentUser}:(F)" /T /C 2>&1 | Out-Null
-                    & icacls.exe "$FullPath" /grant "Administrators:(F)" /T /C 2>&1 | Out-Null
-                    Write-Log -msg "[icacls] Set ownership for: $FullPath"
-                    return $true
-                }
-                catch { Write-Log -msg "icacls fallback failed for: $FullPath - $($_.Exception.Message)"; return $false }
-            }
-        }
-        catch { Write-Log -msg "Failed to own path: $Path - $($_.Exception.Message)"; return $false }
-    }
-    if ($Registry) {
-        try {
-            $sid = (New-Object System.Security.Principal.NTAccount("BUILTIN\Administrators")).Translate([System.Security.Principal.SecurityIdentifier])
-            $rule = New-Object System.Security.AccessControl.RegistryAccessRule("Administrators", "FullControl", "ContainerInherit", "None", "Allow")
-            foreach ($keyPath in $Registry) {
-                try {
-                    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)
-                    if ($key) { $acl = $key.GetAccessControl()
-                        $acl.SetOwner($sid)
-                        $key.SetAccessControl($acl)
-                        $key.Close()
-                        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions)
-                        if ($key) { $acl = $key.GetAccessControl()
-                            $acl.SetAccessRule($rule)
-                            $key.SetAccessControl($acl)
-                            $key.Close()
-                            Write-Log -msg "Set ownership for registry: $keyPath"
-                        }
-                    } else { Write-Log -msg "Unable to open reg-key: $keyPath" }
-                } catch {}
-            }
-            return $true
-        } catch { Write-Log -msg "Failed to own reg-key: $($_.Exception.Message)"; return $false }
-    }
-    return $false
-}
-
-# Force Remove Function
-function Set-OwnAndRemove {
-    param([Parameter(Mandatory=$true)][string]$Path)
-    try {
-        $FullPath = [System.IO.Path]::GetFullPath($Path)
-        if (-not (Test-Path -Path $FullPath)) { return $true }
-        try {
-            $ownershipResult = Set-Ownership -Path $Path
-            if (-not $ownershipResult) { throw "ACL method failed" }
-            Remove-Item -Path $FullPath -Force -Recurse -ErrorAction Stop
-            Write-Log -msg "Removed with ACL: $FullPath"
-            return $true
-        } catch {
-            Write-Log -msg "ACL method failed for: $FullPath"
-            try {
-                $IsFolder = (Get-Item $FullPath -ErrorAction Stop).PSIsContainer
-                $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                if($IsFolder) { takeown /F "$FullPath" /R /D Y 2>&1 | Write-Log }
-                else { takeown /F "$FullPath" /A 2>&1 | Write-Log }
-                foreach ($Perm in @("*S-1-5-32-544:F", "System:F", "Administrators:F", "$CurrentUser`:F")) {
-                    try {
-                        if($IsFolder) { icacls "$FullPath" /grant:R "$Perm" /T /C 2>&1 | Write-Log }
-                        else { icacls "$FullPath" /grant:R "$Perm" 2>&1 | Write-Log }
-                        if ($LASTEXITCODE -eq 0) { break }
-                    } catch { continue }
-                }
-                Remove-Item -Path $FullPath -Force -Recurse -ErrorAction Stop
-                Write-Log -msg "Removed with icacls: $FullPath"
-                return $true
-            } catch { Write-Log -msg "Failed to remove: $FullPath - $($_.Exception.Message)"; return $false }
-        }
-    } catch { Write-Log -msg "Error processing path: $Path - $($_.Exception.Message)"; return $false }
+    Add-Content $logFilePath -Value ("\n" + "="*50 + "\nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "\n" + "="*50 + "\n" + ($content -join "\n"))
+    Remove-Item $transcript -Force -ErrorAction SilentlyContinue
 }
 
 # Function to check internet connection
@@ -499,40 +522,50 @@ function Get-WimDetails {
 
 # Get Image Index Function
 function Get-ImageIndex {
-    param ( [Parameter(Mandatory = $true)][string]$ImagePath )
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$ImagePath
+    )
+
     try {
-        $out = & dism.exe /get-wiminfo /wimfile:$ImagePath /english 2>$null
-        Write-Log -msg "DISM Output for Get-ImageIndex:`n$out"
-        if ($LASTEXITCODE -ne 0) { throw "DISM failed to read image file: $ImagePath" }
-        $images = @()
-        $indexPattern = "Index\s*:\s*(\d+)"
-        $namePattern = "Name\s*:\s*(.+)"
-        for ($i = 0; $i -lt $out.Count; $i++) {
-            if ($out[$i] -match $indexPattern) {
-                $index = $matches[1]
-                for ($j = $i + 1; $j -lt [Math]::Min($i + 5, $out.Count); $j++) {
-                    if ($out[$j] -match $namePattern) {
-                        $name = $matches[1].Trim()
-                        $images += [PSCustomObject]@{
-                            Index = [int]$index
-                            ImageName = $name
-                        }
-                        break
-                    }
+        # Use structured objects instead of parsing localized native DISM output.
+        # This avoids host-dependent code-page decoding differences in Windows PowerShell and pwsh.
+        $imageInfo = @(Get-WindowsImage -ImagePath $ImagePath -ErrorAction Stop)
+
+        if ($imageInfo.Count -eq 0) {
+            throw "No images were found in: $ImagePath"
+        }
+
+        $images = @(
+            foreach ($image in $imageInfo) {
+                if ($null -eq $image.ImageIndex -or [string]::IsNullOrWhiteSpace([string]$image.ImageName)) {
+                    throw "Get-WindowsImage returned incomplete image metadata for: $ImagePath"
+                }
+
+                [PSCustomObject]@{
+                    Index = [int]$image.ImageIndex
+                    ImageName = [string]$image.ImageName
                 }
             }
-        }
+        )
+
+        Write-Log -msg "Retrieved $($images.Count) image(s) from '$ImagePath' using Get-WindowsImage"
         return $images
     }
     catch {
-        Write-Log -msg "Failed to get image information: $($_.Exception.Message)"
+        Write-Log -msg "Failed to get image information with Get-WindowsImage: $($_.Exception.Message)"
         return $null
     }
 }
 
 # Oscdimg Path
-$OscdimgPath = "$env:SystemDrive\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg"
-$Oscdimg = Join-Path -Path $OscdimgPath -ChildPath 'oscdimg.exe'
+$Oscdimg = Join-Path -Path $script:WorkRoot -ChildPath 'Tools\oscdimg.exe'
+$installedOscdimg = Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
+if (Test-Path -LiteralPath $installedOscdimg) {
+    $Oscdimg = $installedOscdimg
+}
+$OscdimgPath = Split-Path -Path $Oscdimg -Parent
 
 # Autounattend.xml Path
 $autounattendXmlPath = Join-Path -Path $scriptDirectory -ChildPath "Autounattend.xml"
@@ -558,6 +591,70 @@ function Select-ISOFile {
     } else {
         return $null
     }
+}
+
+# Save As dialog for the generated ISO
+function Select-OutputISOFile {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.InitialDirectory = $scriptDirectory
+    $dialog.Filter = "ISO files (*.iso)|*.iso"
+    $dialog.Title = "Save modified Windows ISO"
+    $dialog.DefaultExt = "iso"
+    $dialog.AddExtension = $true
+    $dialog.FileName = "$([System.IO.Path]::GetFileNameWithoutExtension($isoFilePath))-Debloated.iso"
+    $dialog.OverwritePrompt = $true
+    $dialog.CheckPathExists = $true
+    $dialog.RestoreDirectory = $true
+
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dialog.FileName
+        }
+        return $null
+    }
+    finally {
+        $dialog.Dispose()
+    }
+}
+
+# Resolve an explicit output filename or path to an absolute .iso path.
+function Resolve-OutputISOPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "The output ISO path cannot be empty."
+    }
+
+    $requestedPath = $Path.Trim()
+    if ([System.IO.Path]::GetExtension($requestedPath) -ine ".iso") {
+        $requestedPath += ".iso"
+    }
+
+    if ([System.IO.Path]::IsPathRooted($requestedPath)) {
+        $resolvedPath = [System.IO.Path]::GetFullPath($requestedPath)
+    } else {
+        $relativeDirectory = Split-Path -Path $requestedPath -Parent
+        if ([string]::IsNullOrWhiteSpace($relativeDirectory)) {
+            # Keep the original behavior for a filename without a directory: save beside the script.
+            $resolvedPath = Join-Path -Path $scriptDirectory -ChildPath $requestedPath
+        } else {
+            # Relative paths containing a directory are resolved from the caller's working directory.
+            $resolvedPath = Join-Path -Path (Get-Location).Path -ChildPath $requestedPath
+        }
+        $resolvedPath = [System.IO.Path]::GetFullPath($resolvedPath)
+    }
+
+    $parentDirectory = Split-Path -Path $resolvedPath -Parent
+    if (-not (Test-Path -LiteralPath $parentDirectory -PathType Container)) {
+        throw "Output directory does not exist: $parentDirectory"
+    }
+
+    return $resolvedPath
 }
 
 if ($isoPath) {$isoFilePath = $isoPath}     # If ISO path is provided as parameter
@@ -604,6 +701,10 @@ else {
 $sourceDrive = "${sourceDriveLetter}:\"
 $destinationPath = Join-Path -Path $script:WorkRoot -ChildPath 'winlite'
 $installMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\installWIM'
+
+# Create the mount directory before calling Mount-WindowsImage or DISM /Mount-Image.
+New-Item -ItemType Directory -Path $installMountDir -Force -ErrorAction Stop |
+    Out-Null
 
 # Copy Files
 Write-Host "`nCopying files from " -NoNewline; Write-Host "`"$sourceDrive`"" -ForegroundColor Yellow -NoNewline; Write-Host " to " -NoNewline; Write-Host "`"$destinationPath`"" -ForegroundColor Yellow; Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
@@ -755,157 +856,259 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
-$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Recommended: Removes optional Windows features"
-$DoOnedriveRemove = Get-ParameterValue -ParameterValue $OnedriveRemove -DefaultValue $true -Question "Remove OneDrive?" -Description "Optional: Completely removes OneDrive"
-$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass TPM check?" -Description "Only if needed for older hardware"
+$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
+$DoAIRemove = $false
+if ($buildNumber -ge 22000) {
+    $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
+}
+$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass Windows Setup hardware checks?" -Description "Default: No. Optional LabConfig overrides; hardware remains unsupported if it does not meet requirements."
+$DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEncryption -DefaultValue $true -Question "Prevent automatic Device Encryption?" -Description "Default: Yes. Does not decrypt already-encrypted drives."
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
-# Comment out the package don't wanna remove
+# To keep an AppX package, comment out its matching pattern below.
+# Match provisioned AppX packages by DisplayName (case-insensitive alphabetical order).
+# PackageName is kept internal and used only as the DISM removal identifier.
 $appxPatternsToRemove = @(
-    "Microsoft.Microsoft3DViewer*",             # 3DViewer
-    "Microsoft.WindowsAlarms*",                 # Alarms
-    "Microsoft.BingNews*",                      # Bing News
-    "Microsoft.BingSearch*",                    # Bing Search
-    "Microsoft.BingWeather*",                   # Bing Weather (Removing Breaks Widgets)
-    "Windows.CBSPreview*",                      # CBS Preview
-    "Clipchamp.Clipchamp*",                     # Clipchamp
-    "Microsoft.549981C3F5F10*",                 # Cortana
-    "MicrosoftWindows.CrossDevice*",            # CrossDevice
-    "Microsoft.Windows.DevHome*",               # DevHome
-    "MicrosoftCorporationII.MicrosoftFamily*",  # Family
-    "Microsoft.WindowsFeedbackHub*",            # FeedbackHub
-    "Microsoft.GetHelp*",                       # GetHelp
-    "Microsoft.Getstarted*",                    # GetStarted
-    "Microsoft.WindowsCommunicationsapps*",     # Mail
-    "Microsoft.WindowsMaps*",                   # Maps
-    "Microsoft.MixedReality.Portal*",           # MixedReality
-    "Microsoft.ZuneMusic*",                     # Music
-    "Microsoft.MicrosoftOfficeHub*",            # OfficeHub
-    "Microsoft.Office.OneNote*",                # OneNote
-    "Microsoft.OutlookForWindows*",             # Outlook
-    "Microsoft.MSPaint*",                       # Paint3D(Windows10)
-    "Microsoft.People*",                        # People
-    "Microsoft.Windows.PeopleExperienceHost*",  # PeopleExperienceHost
-    "Microsoft.YourPhone*",                     # Phone
-    "Microsoft.PowerAutomateDesktop*",          # PowerAutomate
-    "MicrosoftCorporationII.QuickAssist*",      # QuickAssist
-    "Microsoft.SkypeApp*",                      # Skype
-    "Microsoft.MicrosoftStickyNotes*",          # Sticky Notes
-    "Microsoft.MicrosoftSolitaireCollection*",  # SolitaireCollection
-    # "Microsoft.WindowsSoundRecorder*",          # SoundRecorder
-    "MicrosoftTeams*",                          # Teams_old
-    "MSTeams*",                                 # Teams
-    "Microsoft.Windows.Teams*",                 # Teams
-    "Microsoft.Todos*",                         # Todos
-    "Microsoft.ZuneVideo*",                     # Video
-    "Microsoft.Wallet*",                        # Wallet
-    "Microsoft.GamingApp*",                     # Xbox
-    "Microsoft.XboxApp*",                       # Xbox(Win10)
-    "Microsoft.XboxGameOverlay*",               # XboxGameOverlay
-    "Microsoft.XboxGamingOverlay*",             # XboxGamingOverlay
-    # "Microsoft.XboxIdentityProvider*",          # Xbox Identity Provider (Removing Breaks some Xbox Games)
-    "Microsoft.XboxSpeechToTextOverlay*",       # XboxSpeechToTextOverlay
-    "Microsoft.Xbox.TCUI*"                      # XboxTitleCallableUI
-    # "Microsoft.SecHealthUI*"                    # Windows Security (Caution)
+    "Clipchamp.Clipchamp",                          # Clipchamp
+    "Microsoft.549981C3F5F10",                      # Cortana
+    "Microsoft.BingNews",                           # Bing News
+    "Microsoft.BingSearch",                         # Bing Search
+    "Microsoft.BingWeather",                        # Bing Weather (removing breaks Widgets)
+    "Microsoft.GamingApp",                          # Xbox
+    "Microsoft.GetHelp",                            # Get Help
+    "Microsoft.Getstarted",                         # Get Started
+    "Microsoft.Microsoft3DViewer",                  # 3D Viewer
+    "Microsoft.MicrosoftOfficeHub",                 # Office Hub
+    "Microsoft.MicrosoftSolitaireCollection",       # Solitaire Collection
+    "Microsoft.MicrosoftStickyNotes",               # Sticky Notes
+    "Microsoft.MixedReality.Portal",                # Mixed Reality Portal
+    "Microsoft.MSPaint",                            # Paint 3D (Windows 10)
+    "Microsoft.Office.OneNote",                     # OneNote
+    "Microsoft.OutlookForWindows",                  # Outlook
+    "Microsoft.Paint",                              # Paint
+    "Microsoft.People",                             # People
+    "Microsoft.PowerAutomateDesktop",               # Power Automate
+    "Microsoft.SkypeApp",                           # Skype
+    "Microsoft.StorePurchaseApp",                   # Microsoft Store app
+    "Microsoft.Todos",                              # To Do
+    "Microsoft.Wallet",                             # Wallet
+    "Microsoft.Windows.DevHome",                    # Dev Home
+    "Microsoft.Windows.PeopleExperienceHost",       # People Experience Host
+    "Microsoft.Windows.Teams",                      # Teams
+    "Microsoft.WindowsCalculator",                  # Calculator
+    "Microsoft.WindowsCommunicationsapps",         # Mail and Calendar
+    "Microsoft.WindowsFeedbackHub",                 # Feedback Hub
+    "Microsoft.WindowsMaps",                        # Maps
+    "Microsoft.WindowsNotepad",                     # Notepad
+    "Microsoft.WindowsSoundRecorder",               # Sound Recorder
+    "Microsoft.WindowsStore",                       # Microsoft Store service
+    "Microsoft.Xbox.TCUI",                          # Xbox Title Callable UI
+    "Microsoft.XboxApp",                            # Xbox app (Windows 10)
+    "Microsoft.XboxGameOverlay",                    # Xbox Game Overlay
+    "Microsoft.XboxGamingOverlay",                  # Xbox Game Bar
+    "Microsoft.XboxSpeechToTextOverlay",            # Xbox speech-to-text overlay
+    "Microsoft.YourPhone",                          # Phone Link
+    "Microsoft.ZuneMusic",                          # Media Player
+    "Microsoft.ZuneVideo",                           # Movies & TV
+    "MicrosoftCorporationII.MicrosoftFamily",       # Microsoft Family
+    "MicrosoftCorporationII.QuickAssist",           # Quick Assist
+    "MicrosoftTeams",                               # Teams (legacy)
+    "MicrosoftWindows.Client.WebExperience",        # Windows Widgets and web UI
+    "MicrosoftWindows.CrossDevice",                 # Cross-device experience
+    "MSTeams",                                      # Teams
+    "Windows.CBSPreview"                            # CBS Preview
+
+    # Optional packages (disabled by default; uncomment to include).
+    # "Microsoft.ApplicationCompatibilityEnhancements", # Compatibility for older games and apps (caution)
+    # "Microsoft.SecHealthUI",                          # Windows Security (caution)
+    # "Microsoft.WindowsAlarms",                        # Alarms
+    # "Microsoft.WindowsCamera",                        # Camera
+    # "Microsoft.Windows.Photos",                        # Photos
+    # "Microsoft.XboxIdentityProvider"                   # Xbox Identity Provider (removal may break some Xbox games)
 )
 
+# Windows capabilities to remove (case-insensitive alphabetical order).
 $capabilitiesToRemove = @(
+    "App.StepsRecorder*",
     "Browser.InternetExplorer*",
     "Internet-Explorer*",
-    "App.StepsRecorder*",
     "Language.Handwriting~~~$langCode*",
     "Language.OCR~~~$langCode*",
     "Language.Speech~~~$langCode*",
     "Language.TextToSpeech~~~$langCode*",
-    "Microsoft.Windows.WordPad*",
     "MathRecognizer*",
+    "Media.WindowsMediaPlayer*",
     "Microsoft.Windows.PowerShell.ISE*",
-    # "Hello.Face*",                                # Removing Breaks Windows-Hello
-    "Media.WindowsMediaPlayer*"
+    "Microsoft.Windows.WordPad*"
+
+    # Optional capability (disabled by default; uncomment to include).
+    # "Hello.Face*" # Removing may break Windows Hello
 )
 
+# Windows packages to remove (case-insensitive alphabetical order).
 $windowsPackagesToRemove = @(
     "Microsoft-Windows-InternetExplorer-Optional-Package*",
     "Microsoft-Windows-LanguageFeatures-Handwriting-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-OCR-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-Speech-$langCode-Package*",
     "Microsoft-Windows-LanguageFeatures-TextToSpeech-$langCode-Package*",
-    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*",
-    "Microsoft-Windows-WordPad-FoD-Package*",
     "Microsoft-Windows-MediaPlayer-Package*",
+    "Microsoft-Windows-StepsRecorder-Package*",
     "Microsoft-Windows-TabletPCMath-Package*",
-    # "Microsoft-Windows-Hello-Face-Package",       # Removing Breaks Windows-Hello
-    "Microsoft-Windows-StepsRecorder-Package*"
+    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*",
+    "Microsoft-Windows-WordPad-FoD-Package*"
+
+    # Optional package (disabled by default; uncomment to include).
+    # "Microsoft-Windows-Hello-Face-Package" # Removing may break Windows Hello
 )
 
 function Remove-Packages {
-    param( [string[]]$Patterns, [string]$SectionTitle, [string]$PackageType, [string]$MountPath, [int]$StartIndex = 1, [int]$TotalCount, [int]$StatusColumn )
+    param(
+        [string[]]$Patterns,
+        [string]$SectionTitle,
+        [string]$PackageType,
+        [string]$MountPath,
+        [int]$StartIndex = 1,
+        [int]$TotalCount,
+        [int]$StatusColumn
+    )
 
-    # Package configurations
+    # Each category is queried once. Matching and removal then operate on the
+    # resulting DISM objects rather than re-querying DISM for every pattern.
     $config = @{
         'AppX' = @{
-            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath }
-            FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName }
+            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop }
+            FilterProperty = 'DisplayName'
+            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
             LogPrefix = 'AppX package'
         }
         'Capability' = @{
-            GetCommand = { Get-WindowsCapability -Path $MountPath }
+            GetCommand = { Get-WindowsCapability -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'Name'
-            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name }
+            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name -ErrorAction Stop }
             LogPrefix = 'capability'
         }
         'WindowsPackage' = @{
-            GetCommand = { Get-WindowsPackage -Path $MountPath }
+            GetCommand = { Get-WindowsPackage -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName }
+            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
             LogPrefix = 'Windows package'
         }
     }
-    if ($SectionTitle) { Write-Host "`n$SectionTitle" -ForegroundColor Cyan; Write-Log -msg $SectionTitle }
 
-    # Validate Package Type
+    if ($SectionTitle) {
+        Write-Host ([Environment]::NewLine + $SectionTitle) -ForegroundColor Cyan
+        Write-Log -msg $SectionTitle
+    }
+
     $cfg = $config[$PackageType]
+    if (-not $cfg) {
+        throw "Unsupported package type: $PackageType"
+    }
+
     $filterProp = $cfg.FilterProperty
+
+    # Read the mounted image inventory exactly once for this package type.
+    try {
+        $inventory = @(& $cfg.GetCommand)
+        Write-Log -msg "Enumerated $($inventory.Count) $PackageType objects from the mounted image."
+    }
+    catch {
+        Write-Log -msg "Failed to enumerate $PackageType objects: $($_.Exception.Message)"
+        Write-Host "  [ERROR] Failed to enumerate $PackageType objects." -ForegroundColor Red
+        return
+    }
+
+    # Keep per-pattern results for readable output, but build a deduplicated
+    # candidate set so overlapping wildcard patterns cannot remove one object
+    # more than once.
+    $patternResults = @()
+    $candidates = @{}
 
     for ($i = 0; $i -lt $Patterns.Count; $i++) {
         $pattern = $Patterns[$i]
-        $displayName = $pattern.TrimEnd('*')
-        $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
-        $initialOutput = "  $counter $displayName"
+        $matchedItems = @(
+            $inventory | Where-Object {
+                $null -ne $_.$filterProp -and $_.$filterProp -like $pattern
+            }
+        )
 
-        Write-Host $initialOutput -NoNewline    # Display initial output
-        try {
-            $items = & $cfg.GetCommand | Where-Object { $_.$filterProp -like $pattern }
-            $itemsRemoved = 0
-            foreach ($item in $items) {
-                try {
-                    & $cfg.RemoveCommand $item 2>&1 | Write-Log
-                    $itemsRemoved++
-                }
-                catch {
-                    $itemName = $item.$filterProp
-                    Write-Log -msg "Removing $($cfg.LogPrefix) $itemName failed: $_"
+        $patternResults += [PSCustomObject]@{
+            Pattern = $pattern
+            Matches = $matchedItems.Count
+            Removed = 0
+            Failed = 0
+        }
+
+        foreach ($item in $matchedItems) {
+            $itemName = [string]$item.$filterProp
+            if ([string]::IsNullOrWhiteSpace($itemName)) {
+                continue
+            }
+
+            # DisplayName is the matching and presentation value; PackageName
+            # remains the internal unique identity required by DISM removal.
+            $identity = if ($PackageType -eq 'AppX') { [string]$item.PackageName } else { $itemName }
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                continue
+            }
+
+            if (-not $candidates.ContainsKey($identity)) {
+                $candidates[$identity] = [PSCustomObject]@{
+                    Item = $item
+                    Name = $itemName
+                    Identity = $identity
+                    PatternIndexes = @()
                 }
             }
 
-            # Show status
-            $padding = $StatusColumn - $initialOutput.Length
-            $spaces = ' ' * $padding
-            if ($itemsRemoved -gt 0) { Write-Host "$spaces[REMOVED]" -ForegroundColor Green }
-            else { Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow }
-        }
-        catch {
-            Write-Log -msg "Failed to remove $PackageType matching '$pattern': $_"
-            $padding = $StatusColumn - $initialOutput.Length
-            Write-Host "$(' ' * $padding)[ERROR]" -ForegroundColor Red
+            $candidate = $candidates[$identity]
+            if ($candidate.PatternIndexes -notcontains $i) {
+                $candidate.PatternIndexes += $i
+            }
         }
     }
-}
 
+    $removedUnique = 0
+    $failedUnique = 0
+
+    # Remove each matched object once, and report its result immediately.
+    $candidateNames = @($candidates.Keys | Sort-Object { $candidates[$_].Name })
+    $candidateCount = $candidateNames.Count
+    $candidateIndex = 0
+
+    foreach ($candidateName in $candidateNames) {
+        $candidate = $candidates[$candidateName]
+        $candidateIndex++
+        $counter = "[{0}/{1}]" -f $candidateIndex, $candidateCount
+        $initialOutput = "  $counter $($candidate.Name)"
+        Write-Host $initialOutput -NoNewline
+
+        try {
+            & $cfg.RemoveCommand $candidate.Item 2>&1 | Write-Log
+            $removedUnique++
+            Write-Host " [REMOVED]" -ForegroundColor Green
+
+            foreach ($patternIndex in $candidate.PatternIndexes) {
+                $patternResults[$patternIndex].Removed++
+            }
+        }
+        catch {
+            $failedUnique++
+            Write-Host " [FAILED]" -ForegroundColor Red
+            Write-Log -msg "Removing $($cfg.LogPrefix) '$($candidate.Name)' failed: $($_.Exception.Message)"
+
+            foreach ($patternIndex in $candidate.PatternIndexes) {
+                $patternResults[$patternIndex].Failed++
+            }
+        }
+    }
+
+    Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed."
+}
 $allPatterns = $appxPatternsToRemove + $capabilitiesToRemove + $windowsPackagesToRemove
 $maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum
 $statusColumn = $maxLength + 18
@@ -926,50 +1129,6 @@ if ($DoCapabilitiesRemove) {
     Write-Log -msg "Skipped Features Removal"
 }
 
-# # Remove Recall (Have conflict with Explorer)
-# Write-Host "`nRemoving Recall..."
-# Write-Log -msg "Removing Recall"
-# dism /image:$installMountDir /Disable-Feature /FeatureName:'Recall' /Remove 2>&1 | Write-Log
-# Write-Host "Done"
-
-# # Remove OutlookPWA
-# Write-Host "`nRemoving Outlook..." -ForegroundColor Cyan
-# Write-Log -msg "Removing OutlookPWA"
-# Get-ChildItem "$installMountDir\Windows\WinSxS\amd64_microsoft-windows-outlookpwa*" -Directory | ForEach-Object { Set-OwnAndRemove -Path $_.FullName } 2>&1 | Write-Log
-# Write-Host "Done" -ForegroundColor Green
-
-# Setting Permissions
-function Enable-Privilege {
-    param([ValidateSet('SeAssignPrimaryTokenPrivilege', 'SeAuditPrivilege', 'SeBackupPrivilege', 'SeChangeNotifyPrivilege', 'SeCreateGlobalPrivilege', 'SeCreatePagefilePrivilege', 'SeCreatePermanentPrivilege', 'SeCreateSymbolicLinkPrivilege', 'SeCreateTokenPrivilege', 'SeDebugPrivilege', 'SeEnableDelegationPrivilege', 'SeImpersonatePrivilege', 'SeIncreaseBasePriorityPrivilege', 'SeIncreaseQuotaPrivilege', 'SeIncreaseWorkingSetPrivilege', 'SeLoadDriverPrivilege', 'SeLockMemoryPrivilege', 'SeMachineAccountPrivilege', 'SeManageVolumePrivilege', 'SeProfileSingleProcessPrivilege', 'SeRelabelPrivilege', 'SeRemoteShutdownPrivilege', 'SeRestorePrivilege', 'SeSecurityPrivilege', 'SeShutdownPrivilege', 'SeSyncAgentPrivilege', 'SeSystemEnvironmentPrivilege', 'SeSystemProfilePrivilege', 'SeSystemtimePrivilege', 'SeTakeOwnershipPrivilege', 'SeTcbPrivilege', 'SeTimeZonePrivilege', 'SeTrustedCredManAccessPrivilege', 'SeUndockPrivilege', 'SeUnsolicitedInputPrivilege')]$Privilege, $ProcessId = $pid, [Switch]$Disable)
-    $def = @'
-    using System;using System.Runtime.InteropServices;public class AdjPriv{[DllImport("advapi32.dll",ExactSpelling=true,SetLastError=true)]internal static extern bool AdjustTokenPrivileges(IntPtr htok,bool disall,ref TokPriv1Luid newst,int len,IntPtr prev,IntPtr relen);[DllImport("advapi32.dll",ExactSpelling=true,SetLastError=true)]internal static extern bool OpenProcessToken(IntPtr h,int acc,ref IntPtr phtok);[DllImport("advapi32.dll",SetLastError=true)]internal static extern bool LookupPrivilegeValue(string host,string name,ref long pluid);[StructLayout(LayoutKind.Sequential,Pack=1)]internal struct TokPriv1Luid{public int Count;public long Luid;public int Attr;}public static bool EnablePrivilege(long processHandle,string privilege,bool disable){var tp=new TokPriv1Luid();tp.Count=1;tp.Attr=disable?0:2;IntPtr htok=IntPtr.Zero;if(!OpenProcessToken(new IntPtr(processHandle),0x28,ref htok))return false;if(!LookupPrivilegeValue(null,privilege,ref tp.Luid))return false;return AdjustTokenPrivileges(htok,false,ref tp,0,IntPtr.Zero,IntPtr.Zero);}}
-'@
-    (Add-Type $def -PassThru -EA SilentlyContinue)[0]::EnablePrivilege((Get-Process -id $ProcessId).Handle, $Privilege, $Disable)
-}
-Enable-Privilege SeTakeOwnershipPrivilege | Out-Null
-
-# Remove OneDrive
-if ($DoOnedriveRemove) {
-    Write-Host ("`n[INFO] Removing OneDrive...") -ForegroundColor Cyan
-    Write-Log -msg "Defining OneDrive Setup file paths"
-    # $oneDriveSetupPath1 = Join-Path -Path $installMountDir -ChildPath 'Windows\System32\OneDriveSetup.exe'
-    $oneDriveSetupPath2 = Join-Path -Path $installMountDir -ChildPath 'Windows\SysWOW64\OneDriveSetup.exe'
-    # $oneDriveSetupPath3 = (Join-Path -Path $installMountDir -ChildPath 'Windows\WinSxS\*microsoft-windows-onedrive-setup*\OneDriveSetup.exe' | Get-Item -ErrorAction SilentlyContinue).FullName
-    # $oneDriveSetupPath4 = (Get-ChildItem "$installMountDir\Windows\WinSxS\amd64_microsoft-windows-onedrive-setup*" -Directory).FullName
-    $oneDriveShortcut = Join-Path -Path $installMountDir -ChildPath 'Users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\OneDrive.lnk'
-
-    Write-Log -msg "Removing OneDrive"
-    # Set-OwnAndRemove -Path $oneDriveSetupPath1 | Out-Null
-    Set-OwnAndRemove -Path $oneDriveSetupPath2 | Out-Null
-    # $oneDriveSetupPath3 | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
-    # $oneDriveSetupPath4 | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
-    Set-OwnAndRemove -Path $oneDriveShortcut | Out-Null
-
-    Write-Host ("[OK] OneDrive Removed") -ForegroundColor Green
-    Write-Log -msg "OneDrive removed successfully"
-} else {
-    Write-Log -msg "OneDrive removal skipped"
-}
 
 # Remove AI components
 if ($buildNumber -ge 22000) {
@@ -978,27 +1137,111 @@ if ($buildNumber -ge 22000) {
         Write-Log -msg "Removing AI components"
 
         # Remove AI Packages
+        # AI-related provisioned packages (case-insensitive alphabetical order).
         $AIpatterns = @(
-            "Microsoft.Windows.Copilot*",
             "Microsoft.Copilot*",
-            "MicrosoftWindows.Client.AIX*",
-            "MicrosoftWindows.Client.CoPilot*",
-            "MicrosoftWindows.Client.CoreAI*",
-            "Microsoft.Windows.Ai.Copilot.Provider*",
             "Microsoft.Edge.GameAssist*",
             "Microsoft.Office.ActionsServer*",
-            "Microsoft.WritingAssistant*"
+            "Microsoft.Windows.Ai.Copilot.Provider*",
+            "Microsoft.Windows.Copilot*",
+            "Microsoft.WritingAssistant*",
+            "MicrosoftWindows.Client.AIX*",
+            "MicrosoftWindows.Client.CoPilot*",
+            "MicrosoftWindows.Client.CoreAI*"
         )
         Write-Host "  - Removing Provisioned AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing Provisioned AI packages"
-        foreach ($pattern in $AIpatterns) {
-            $matchedPackages = Get-ProvisionedAppxPackage -Path $installMountDir |
-            Where-Object { $_.PackageName -like $pattern }
-            foreach ($package in $matchedPackages) {
-                Invoke-DismFailsafe {Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $package.PackageName} {dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($package.PackageName)}
-            }
+
+        # Enumerate provisioned AppX packages once, then match every AI pattern
+        # against the same object inventory.
+        $aiInventoryAvailable = $true
+        try {
+            $aiInventory = @(Get-ProvisionedAppxPackage -Path $installMountDir -ErrorAction Stop)
+            Write-Log -msg "Enumerated $($aiInventory.Count) provisioned AppX objects for AI component matching."
+        }
+        catch {
+            $aiInventoryAvailable = $false
+            Write-Log -msg "Failed to enumerate provisioned AppX packages for AI removal: $($_.Exception.Message)"
+            Write-Host "  [ERROR] Unable to enumerate provisioned AI packages; package removal skipped." -ForegroundColor Red
         }
 
+        if ($aiInventoryAvailable) {
+            $aiPatternResults = @()
+            $aiCandidates = @{}
+
+            for ($i = 0; $i -lt $AIpatterns.Count; $i++) {
+                $pattern = $AIpatterns[$i]
+                $matchedPackages = @(
+                    $aiInventory | Where-Object {
+                        $null -ne $_.PackageName -and $_.PackageName -like $pattern
+                    }
+                )
+
+                $aiPatternResults += [PSCustomObject]@{
+                    Pattern = $pattern
+                    Matches = $matchedPackages.Count
+                    Removed = 0
+                    Failed = 0
+                }
+
+                foreach ($package in $matchedPackages) {
+                    $packageName = [string]$package.PackageName
+                    if ([string]::IsNullOrWhiteSpace($packageName)) {
+                        continue
+                    }
+
+                    if (-not $aiCandidates.ContainsKey($packageName)) {
+                        $aiCandidates[$packageName] = [PSCustomObject]@{
+                            Package = $package
+                            Name = $packageName
+                            PatternIndexes = @()
+                        }
+                    }
+
+                    $candidate = $aiCandidates[$packageName]
+                    if ($candidate.PatternIndexes -notcontains $i) {
+                        $candidate.PatternIndexes += $i
+                    }
+                }
+            }
+
+            $aiRemoved = 0
+            $aiFailed = 0
+
+            foreach ($candidate in $aiCandidates.Values) {
+                try {
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $candidate.Name -ErrorAction Stop } { dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($candidate.Name) }
+
+                    $aiRemoved++
+                    foreach ($patternIndex in $candidate.PatternIndexes) {
+                        $aiPatternResults[$patternIndex].Removed++
+                    }
+                }
+                catch {
+                    $aiFailed++
+                    Write-Log -msg "Removing provisioned AI package '$($candidate.Name)' failed: $($_.Exception.Message)"
+                    foreach ($patternIndex in $candidate.PatternIndexes) {
+                        $aiPatternResults[$patternIndex].Failed++
+                    }
+                }
+            }
+
+            for ($i = 0; $i -lt $aiPatternResults.Count; $i++) {
+                $result = $aiPatternResults[$i]
+                if ($result.Matches -eq 0) {
+                    Write-Log -msg "AI package pattern not found: $($result.Pattern)"
+                }
+                elseif ($result.Failed -gt 0) {
+                    Write-Log -msg "AI package pattern '$($result.Pattern)': $($result.Removed) removed, $($result.Failed) failed."
+                }
+                else {
+                    Write-Log -msg "AI package pattern '$($result.Pattern)': $($result.Removed) removed."
+                }
+            }
+
+            $aiAbsentPatterns = @($aiPatternResults | Where-Object { $_.Matches -eq 0 }).Count
+            Write-Log -msg "AI AppX summary: $($aiInventory.Count) objects enumerated; $($aiCandidates.Count) unique matches; $aiRemoved removed; $aiFailed failed; $aiAbsentPatterns patterns not found."
+        }
         # Modifying reg keys
         Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
         Write-Log -msg "Registry tweaks for RemoveAI"
@@ -1079,9 +1322,6 @@ if ($buildNumber -ge 22000) {
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /t REG_SZ /d "Ask Copilot" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "IsCopilotAvailable" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "CopilotDisabledReason" /t REG_SZ /d "FeatureIsDisabled" /f 2>&1 | Write-Log
-            # Remove AI Tasks
-            reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\WindowsAI" /f 2>&1 | Write-Log
-            Set-OwnAndRemove -Path "$installMountDir\Windows\System32\Tasks\Microsoft\Windows\WindowsAI" | Out-Null
             # Disable Recall on first logon
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "DisableRecall" /t REG_SZ /d "dism.exe /online /disable-feature /FeatureName:recall" /f 2>&1 | Write-Log
         }
@@ -1109,9 +1349,6 @@ reg load HKLM\zDEFAULT "$installMountDir\Windows\System32\config\default" 2>&1 |
 reg load HKLM\zNTUSER "$installMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
 reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
 reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-
-# Setting Permissions
-Set-Ownership -Registry @("zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\WindowsAI", "zSOFTWARE\Microsoft\WindowsRuntime\Server\Windows.Gaming.GameBar.Internal.PresenceWriterServer") | Out-Null
 
 Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 
@@ -1147,7 +1384,27 @@ Write-Host "[DONE]" -ForegroundColor Green
 # Disable Telemetry
 Write-Host -NoNewline ("  Disabling Telemetry".PadRight($statusColumn))
 Write-Log -msg "Disabling Telemetry"
-reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "AllowTelemetry" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+# Diagnostic data off (0) is supported on Enterprise, Education, and Server editions only.
+# Read EditionID from the offline SOFTWARE hive of the image currently being modified.
+$telemetryLevel = 1
+try {
+    $editionId = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\zSOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'EditionID' -ErrorAction Stop).EditionID
+    if ([string]::IsNullOrWhiteSpace([string]$editionId)) {
+        throw "EditionID is empty in the mounted Windows image."
+    }
+
+    if ([string]$editionId -match '^(Enterprise|Education|Server)') {
+        $telemetryLevel = 0
+    }
+
+    Write-Log -msg "Mounted image EditionID: $editionId; AllowTelemetry: $telemetryLevel"
+}
+catch {
+    # Use Required diagnostic data if the edition cannot be identified safely.
+    $telemetryLevel = 1
+    Write-Log -msg "Could not read mounted image EditionID; defaulting AllowTelemetry to 1. Error: $($_.Exception.Message)"
+}
+reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "AllowTelemetry" /t REG_DWORD /d "$telemetryLevel" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Personalization\Settings" /v "AcceptedPrivacyPolicy" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Privacy" /v "TailoredExperiencesWithDiagnosticDataEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy" /v "HasAccepted" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1156,6 +1413,7 @@ reg add "HKLM\zNTUSER\Software\Microsoft\InputPersonalization" /v "RestrictImpli
 reg add "HKLM\zNTUSER\Software\Microsoft\InputPersonalization\TrainedDataStore" /v "HarvestContacts" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSYSTEM\ControlSet001\Services\dmwappushservice" /v "Start" /t REG_DWORD /d "4" /f 2>&1 | Write-Log
+reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "DisableTelemetryOptInSettingsUx" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
 # Disable Mouse Acceleration
@@ -1173,7 +1431,7 @@ reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "AllowOnlineTips" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable Ads and Stuffs
+# Limit advertising personalization and consumer suggestions
 Write-Host -NoNewline ("  Disabling Ads and Stuffs".PadRight($statusColumn))
 Write-Log -msg "Disabling Ads and Stuffs"
 # Disable ad tailoring
@@ -1195,26 +1453,31 @@ reg add "HKLM\zNTUSER\Control Panel\Desktop" /v "MenuShowDelay" /t REG_SZ /d "20
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\MRT" /v "DontOfferThroughWUAU" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 # Disable Teams Auto installation
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-# Disable Outlook
+# Prevent the legacy Windows Mail app from running.
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable Bitlocker
-Write-Host -NoNewline ("  Disabling Bitlocker Encryption".PadRight($statusColumn))
-Write-Log -msg "Disabling Bitlocker Encryption"
-reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+# Prevent automatic Device Encryption when explicitly selected in the main menu.
+if ($DoDisableDeviceEncryption) {
+    Write-Host -NoNewline ("  Preventing automatic Device Encryption".PadRight($statusColumn))
+    Write-Log -msg "Preventing automatic Device Encryption"
+    reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host "[DONE]" -ForegroundColor Green
+}
+else {
+    Write-Log -msg "Automatic Device Encryption policy was not modified"
+}
 
-# Disable OneDrive Stuffs
-Write-Host -NoNewline ("  Removing OneDrive Junks".PadRight($statusColumn))
-Write-Log -msg "Removing OneDrive Junks"
+# Apply OneDrive sync restrictions; OneDrive itself is not uninstalled.
+Write-Host -NoNewline ("  Restricting OneDrive sync and folder backup".PadRight($statusColumn))
+Write-Log -msg "Applying OneDrive sync restrictions"
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Run" /v "OneDriveSetup" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableLibrariesDefaultSaveToOneDrive" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableFileSyncNGSC" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\OneDrive" /v "KFMBlockOptIn" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable GameDVR
+# Disable GameDVR capture and related recording services
 Write-Host -NoNewline ("  Disabling GameDVR and Components".PadRight($statusColumn))
 Write-Log -msg "Disabling GameDVR and Components"
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v "AppCaptureEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1224,25 +1487,25 @@ reg add "HKLM\zSYSTEM\ControlSet001\Services\BcastDVRUserService" /v "Start" /t 
 reg add "HKLM\zSYSTEM\ControlSet001\Services\GameBarPresenceWriter" /v "Start" /t REG_DWORD /d 4 /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Remove Gamebar Popup
-# Courtesy: https://pastebin.com/EAABLssA by aveyo
-Write-Host -NoNewline ("  Removing Gamebar Popup".PadRight($statusColumn))
-Write-Log -msg "Removing Gamebar Popup"
+# Set the default user's automatic Game Mode preference
+Write-Host -NoNewline ("  Setting Game Mode preference".PadRight($statusColumn))
+Write-Log -msg "Setting default Game Mode preference"
 reg add "HKLM\zNTUSER\Software\Microsoft\GameBar" /v "AutoGameModeEnabled" /t REG_DWORD /d 0 /f 2>&1 | Write-Log
-# Rest added as post install script. Somehow, implementing it directly on the image was causing corruption
 Write-Host "[DONE]" -ForegroundColor Green
 
-# # Configure GameBarFTServer (NA)
-# $packageKey = "HKLM\zSOFTWARE\Classes\PackagedCom\ClassIndex\{FD06603A-2BDF-4BB1-B7DF-5DC68F353601}"
-# $app = (Get-Item "Registry::$packageKey").PSChildName
-# reg add "HKLM\zSOFTWARE\Classes\PackagedCom\Package\$app\Server\0" /v "Executable" /t REG_SZ /d "systray.exe" /f 2>&1 | Write-Log
-
-# Enabling Local Account Creation
+# Configure OOBE account and network setup behavior
 Write-Host -NoNewline ("  Tweaking OOBE Settings".PadRight($statusColumn))
 Write-Log -msg "Tweaking OOBE Settings"
+# Prevent the privacy settings experience from launching for new users on first sign-in.
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNRO" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNROGatherOptions" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+
+# Disable the Microsoft Store source in WinGet without disabling WinGet itself.
+Write-Host -NoNewline ("  Disabling WinGet Microsoft Store source".PadRight($statusColumn))
+Write-Log -msg "Disabling WinGet Microsoft Store source"
+reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppInstaller" /v "EnableMicrosoftStoreSource" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+Write-Host "[DONE]" -ForegroundColor Green
 
 # Check if Autounattend.xml exists before copying
 if (Test-Path -Path $autounattendXmlPath) {
@@ -1254,135 +1517,130 @@ if (Test-Path -Path $autounattendXmlPath) {
 }
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Prevents Dev Home Installation
-Write-Host -NoNewline ("  Disabling useless junks".PadRight($statusColumn))
-Write-Log -msg "Disabling DevHomeUpdate, OutlookUpdate, ChatAutoInstall"
-reg delete "HKLM\zSOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\DevHomeUpdate" /f 2>&1 | Write-Log
-reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\DevHomeUpdate" /v "workCompleted" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-
-# Prevents New Outlook for Windows Installation
-reg delete "HKLM\zSOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\OutlookUpdate" /f 2>&1 | Write-Log
-reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\OutlookUpdate" /v "workCompleted" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-
-# Prevents Chat Auto Installation
-reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications" /v "ConfigureChatAutoInstall" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+# Hide the Windows Chat taskbar icon
+Write-Log -msg "Hiding the Windows Chat taskbar icon"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Disable Scheduled Tasks
-Write-Host -NoNewline ("  Disabling Scheduled Tasks".PadRight($statusColumn))
-Write-Log -msg "Disabling Scheduled Tasks"
-$win24H2 = (Get-ItemProperty -Path 'Registry::HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name DisplayVersion -ErrorAction SilentlyContinue).DisplayVersion -eq '24H2'
-if ($win24H2) {
-    # Customer Experience Improvement Program
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{780E487D-C62F-4B55-AF84-0E38116AFE07}" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{FD607F42-4541-418A-B812-05C32EBA8626}" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{E4FED5BC-D567-4044-9642-2EDADF7DE108}" /f 2>&1 | Write-Log
-    # Program Data Updater
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{E292525C-72F1-482C-8F35-C513FAA98DAE}" /f 2>&1 | Write-Log
-    # Application Compatibility Appraiser
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{3047C197-66F1-4523-BA92-6C955FEF9E4E}" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{A0C71CB8-E8F0-498A-901D-4EDA09E07FF4}" /f 2>&1 | Write-Log
-}
-else {
-    # Customer Experience Improvement Program
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{4738DE7A-BCC1-4E2D-B1B0-CADB044BFA81}" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{6FAC31FA-4A85-4E64-BFD5-2154FF4594B3}" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{FC931F16-B50A-472E-B061-B6F79A71EF59}" /f 2>&1 | Write-Log
-    # Program Data Updater
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{0671EB05-7D95-4153-A32B-1426B9FE61DB}" /f 2>&1 | Write-Log
-    # Application Compatibility Appraiser
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{0600DD45-FAF2-4131-A006-0B17509B9F78}" /f 2>&1 | Write-Log
-}
-Write-Log -msg "Cleaning up Scheduled Task registry entries (TaskCache\Tree)"
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Application Experience\PcaPatchDbTask" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Application Experience\MareBackup" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Application Experience\ProgramDataUpdater" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser Exp" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Autochk\Proxy" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program\Consolidator" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program\KernelCeipTask" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip" /f 2>&1 | Write-Log
-reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+# Scheduled tasks are left intact; do not edit the internal TaskCache database.
 
-# Disable TPM CHeck
+# Optional Windows Setup hardware-check bypass.
+# This does not make unsupported hardware supported or change Microsoft's requirements.
 if ($DoTPMBypass) {
-    Write-Host ("`n[INFO] Disabling TPM Check...") -ForegroundColor Cyan
-    Write-Host ("  This may take some time") -ForegroundColor DarkGray
-    Write-Log -msg "Disabling TPM Check"
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    reg add "HKLM\zSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host "[INFO] Applying Windows Setup hardware-check bypass..." -ForegroundColor Cyan
+    Write-Host "  Windows may install on unsupported hardware; compatibility and update support are not guaranteed." -ForegroundColor Yellow
+    Write-Log -msg "Applying optional Windows Setup hardware-check bypass"
 
-    # Disable Unsupported Hardware Watermark
-    reg add "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-    reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-    # Clear upgrade failure records
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\CompatMarkers" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Shared" /f 2>&1 | Write-Log
-    reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators" /f 2>&1 | Write-Log
-    # Simulate meeting requirements
-    reg add "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-    # Set Upgrade Eligibility
-    reg add "HKLM\zNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    # LabConfig is the only compatibility override retained.
+    $labConfigValues = @(
+        "BypassTPMCheck",
+        "BypassSecureBootCheck",
+        "BypassStorageCheck",
+        "BypassCPUCheck",
+        "BypassRAMCheck"
+    )
 
-    # Remove appraiserres.dll and replace with blank file
-    $apprdllPath = Join-Path -Path $destinationPath -ChildPath "sources\appraiserres.dll"
-    Set-OwnAndRemove -Path "$apprdllPath" | Out-Null
-    New-Item -Path $apprdllPath -ItemType File -Force 2>&1 | Write-Log
+    $ProgressPreference = 'SilentlyContinue'
+    $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
+    $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
+    $bootImageMounted = $false
+    $systemHiveLoaded = $false
+    $labConfigApplied = $false
+    $hiveUnloadSucceeded = $true
+    $bootUnmountSucceeded = $true
+
     try {
-        $ProgressPreference = 'SilentlyContinue'
-        $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-        $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
-        New-Item -ItemType Directory -Path $bootMountDir 2>&1 | Write-Log
+        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
         Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        $bootImageMounted = $true
 
-        reg load HKLM\xDEFAULT "$bootMountDir\Windows\System32\config\default" 2>&1 | Write-Log
-        reg load HKLM\xNTUSER "$bootMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
-        reg load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-        reg load HKLM\xSOFTWARE "$bootMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
+        $regOutput = & reg.exe load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1
+        $regExitCode = $LASTEXITCODE
+        $regOutput | Write-Log
+        if ($regExitCode -ne 0) {
+            throw "Failed to load the boot.wim SYSTEM registry hive (exit code $regExitCode)."
+        }
+        $systemHiveLoaded = $true
 
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-        reg add "HKLM\xNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+        foreach ($valueName in $labConfigValues) {
+            $regOutput = & reg.exe add "HKLM\xSYSTEM\Setup\LabConfig" /v $valueName /t REG_DWORD /d 1 /f 2>&1
+            $regExitCode = $LASTEXITCODE
+            $regOutput | Write-Log
+            if ($regExitCode -ne 0) {
+                throw "Failed to set LabConfig value '$valueName' (exit code $regExitCode)."
+            }
+        }
 
-        reg unload HKLM\xDEFAULT 2>&1 | Write-Log
-        reg unload HKLM\xNTUSER 2>&1 | Write-Log
-        reg unload HKLM\xSYSTEM 2>&1 | Write-Log
-        reg unload HKLM\xSOFTWARE 2>&1 | Write-Log
-
-        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
-        Write-Host ("[OK] TPM Bypass Successful") -ForegroundColor Green
-        Write-Log -msg "Successfully modified boot.wim for TPM Bypass"
+        $labConfigApplied = $true
     }
     catch {
-        Write-Log -msg "Failed to mount boot.wim: $_"
+        Write-Log -msg "Failed to apply Windows Setup hardware-check bypass: $_"
     }
     finally {
+        if ($systemHiveLoaded) {
+            $regOutput = & reg.exe unload HKLM\xSYSTEM 2>&1
+            $regExitCode = $LASTEXITCODE
+            $regOutput | Write-Log
+            if ($regExitCode -ne 0) {
+                $hiveUnloadSucceeded = $false
+                Write-Log -msg "Failed to unload boot.wim SYSTEM registry hive (exit code $regExitCode)."
+            }
+        }
+
+        if ($bootImageMounted -and $hiveUnloadSucceeded) {
+            try {
+                if ($labConfigApplied) {
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+                }
+                else {
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                }
+                $bootImageMounted = $false
+            }
+            catch {
+                $bootUnmountSucceeded = $false
+                Write-Log -msg "Failed to unmount boot.wim after the TPM bypass attempt: $_"
+            }
+        }
+
         $ProgressPreference = 'Continue'
-        Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
     }
+
+    if (-not $labConfigApplied -or -not $hiveUnloadSucceeded -or -not $bootUnmountSucceeded -or $bootImageMounted) {
+        Write-Host "[ERROR] TPM bypass failed; ISO creation has been aborted." -ForegroundColor Red
+        Write-Log -msg "TPM bypass failed; aborting ISO creation."
+
+        # Discard the partially modified installation image rather than exporting an incomplete ISO.
+        try {
+            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
+        }
+        catch {
+            Write-Log -msg "Failed to discard the installation image after TPM bypass failure: $_"
+        }
+
+        try {
+            Dismount-DiskImage -ImagePath $isoFilePath -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Write-Log -msg "Failed to dismount the source ISO after TPM bypass failure: $_"
+        }
+
+        try {
+            Remove-TempFiles
+        }
+        catch {
+            Write-Log -msg "Workspace preserved after TPM bypass failure: $_"
+        }
+
+        Pause
+        Exit 1
+    }
+
+    Write-Host "[OK] Windows Setup hardware-check bypass applied" -ForegroundColor Green
+    Write-Log -msg "Windows Setup hardware-check bypass applied to boot.wim"
 }
 else {
-    Write-Log -msg "TPM Bypass cancelled"
+    Write-Log -msg "Windows Setup hardware-check bypass skipped"
 }
 
 # Bring back user folders
@@ -1625,21 +1883,30 @@ try {
 
 Write-Log -msg "Checking required files"
 if ($outputISO) {
-    $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
-    $ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($outputISO)
+    $requestedISOPath = $outputISO
 } else {
-    do {
-        $ISOFileName = Read-Host -Prompt "`nEnter the name for the ISO file (without extension)"
-
-        # Remove invalid characters
-        $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
-        if ([string]::IsNullOrWhiteSpace($ISOFileName)) {
-            Write-Warning "Filename is empty or invalid. Please enter a valid name."
-        }
-    } while ([string]::IsNullOrWhiteSpace($ISOFileName))
+    $requestedISOPath = Select-OutputISOFile
+    if ([string]::IsNullOrWhiteSpace($requestedISOPath)) {
+        Write-Host ([Environment]::NewLine + "No output location selected. Exiting...") -ForegroundColor Yellow
+        Write-Log -msg "Output ISO selection cancelled"
+        Remove-TempFiles
+        Pause
+        Exit 1
+    }
 }
-$ISOFile = Join-Path -Path $scriptDirectory -ChildPath "$ISOFileName.iso"
-Write-Log -msg "ISO file name set to: $ISOFileName.iso"
+
+try {
+    $ISOFile = Resolve-OutputISOPath -Path $requestedISOPath
+} catch {
+    Write-Host ([Environment]::NewLine + "Invalid output ISO path: $($_.Exception.Message)") -ForegroundColor Red
+    Write-Log -msg "Invalid output ISO path: $($_.Exception.Message)"
+    Remove-TempFiles
+    Pause
+    Exit 1
+}
+
+$ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($ISOFile)
+Write-Log -msg "ISO output path set to: $ISOFile"
 
 if ($DoUseOscdimg) {
     if (-not (Test-Path -Path $Oscdimg)) {
@@ -1651,7 +1918,7 @@ if ($DoUseOscdimg) {
 
         # Downloading Oscdimg.exe
         # Courtesy: https://github.com/p0w3rsh3ll/ADK
-        $ADKfolder = "$scriptDirectory\ADKDownload"
+        $ADKfolder = Join-Path -Path $script:WorkRoot -ChildPath 'ADKDownload'
         $CabFileName = "5d984200acbde182fd99cbfbe9bad133.cab"
         $ExtractedFileName = "fil720cc132fbb53f3bed2e525eb77bdbc1"
 
@@ -1826,7 +2093,7 @@ if (Test-Path -Path $ISOFile) {
             Write-Log -msg "ISO verification failed - missing files: $($missingFiles -join ', ')"
         }
         else {
-            Write-Host "`nScript Completed. Can find the ISO in `"$scriptDirectory`"" -ForegroundColor Green
+            Write-Host "`nScript Completed. Can find the ISO at `"$ISOFile`"" -ForegroundColor Green
             Write-Log -msg "ISO verification successful"
         }
     }

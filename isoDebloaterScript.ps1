@@ -9,6 +9,9 @@ param(
     [string]$winEdition = "",
     [string]$outputISO = "",
     [ValidateSet("yes", "no")]$useDISM = "",
+    [ValidateSet("yes", "no")]$OptimizeMount = "",
+    [ValidateSet("yes", "no")]$DisableAutoUpdate = "",
+    [ValidateSet("yes", "no")]$NetherlandsRegion = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
@@ -377,6 +380,43 @@ function Invoke-DismFailsafe {
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
+# Mount WIM/VHD images with the optional DISM Optimize flag.
+# PowerShell DISM uses -Optimize; native DISM uses /Optimize.
+function Mount-WindowsImageWithOption {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ImagePath,
+        [Parameter(Mandatory = $true)][uint32]$Index,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [bool]$Optimize = $true
+    )
+
+    $dismArguments = @(
+        "/Mount-Image",
+        "/ImageFile:$ImagePath",
+        "/Index:$Index",
+        "/MountDir:$Path"
+    )
+    if ($Optimize) {
+        $dismArguments += "/Optimize"
+    }
+
+    if ($Optimize) {
+        Invoke-DismFailsafe {
+            Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path -Optimize
+        } {
+            & dism.exe @dismArguments
+        }
+    }
+    else {
+        Invoke-DismFailsafe {
+            Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path
+        } {
+            & dism.exe @dismArguments
+        }
     }
 }
 
@@ -757,6 +797,10 @@ catch { Write-Log -msg "Dismount failed: $($_.Exception.Message)" }
 $installWimPath = Join-Path $destinationPath "sources\install.wim"
 $installEsdPath = Join-Path $destinationPath "sources\install.esd"
 
+# Choose whether to use DISM's optimized image-mount mode for install.wim and boot.wim.
+$DoOptimizeMount = Get-ParameterValue -ParameterValue $OptimizeMount -DefaultValue $true -Question "Use optimized image mounting?" -Description "Default: Yes. Faster initial mount; first file access may take longer."
+Write-Log -msg "Optimized DISM image mounting: $DoOptimizeMount"
+
 # Handling install.wim and install.esd
 if (-not (Test-Path $installWimPath)) {
     Write-Host "`ninstall.wim not found. Searching for install.esd..."
@@ -796,7 +840,7 @@ if (-not (Test-Path $installWimPath)) {
             # Remove the ESD file after conversion
             Remove-Item $installEsdPath -Force
             # Mount the converted WIM with SourceIndex 1
-            Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index 1 -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:1 /mountdir:$installMountDir}
+            Mount-WindowsImageWithOption -ImagePath $installWimPath -Index 1 -Path $installMountDir -Optimize $DoOptimizeMount
             $sourceIndex = 1  # After conversion, the new WIM will have only one image
         }
         catch {
@@ -843,7 +887,7 @@ else {
             Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
         }
 
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:$sourceIndex /mountdir:$installMountDir}
+        Mount-WindowsImageWithOption -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir -Optimize $DoOptimizeMount
     }
     catch {
         Write-Host "Failed to mount the image: $_" -ForegroundColor Red
@@ -875,6 +919,8 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
+$DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
+$DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
@@ -1951,6 +1997,17 @@ reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t RE
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
+# Disable automatic Windows Update when selected.
+if ($DoDisableAutoUpdate) {
+    Write-Host -NoNewline ("  Disabling automatic Windows Updates".PadRight($statusColumn))
+    Write-Log -msg "Disabling automatic Windows Updates"
+    reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" /v "NoAutoUpdate" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host "[DONE]" -ForegroundColor Green
+}
+else {
+    Write-Log -msg "Automatic Windows Update policy was not modified"
+}
+
 # Prevent automatic Device Encryption when explicitly selected in the main menu.
 if ($DoDisableDeviceEncryption) {
     Write-Host -NoNewline ("  Preventing automatic Device Encryption".PadRight($statusColumn))
@@ -2011,6 +2068,39 @@ if (Test-Path -Path $autounattendXmlPath) {
 }
 Write-Host "[DONE]" -ForegroundColor Green
 
+# Optionally set the default country/region on the Windows OOBE region-selection page.
+# Oobe.xml expects a decimal GeoID; the Netherlands is GeoID 176 (0xB0).
+if ($DoNetherlandsRegion) {
+    Write-Host -NoNewline ("  Setting Netherlands as the default OOBE region".PadRight($statusColumn))
+    Write-Log -msg "Setting Netherlands as the default OOBE region (GeoID 176)"
+
+    $oobeInfoDirectory = Join-Path $installMountDir "Windows\System32\Oobe\Info"
+    $oobeXmlPath = Join-Path $oobeInfoDirectory "Oobe.xml"
+    try {
+        New-Item -ItemType Directory -Path $oobeInfoDirectory -Force -ErrorAction Stop | Out-Null
+        $oobeXml = @'
+<?xml version="1.0" encoding="utf-8"?>
+<FirstExperience>
+    <oobe>
+        <defaults>
+            <location>176</location>
+        </defaults>
+    </oobe>
+</FirstExperience>
+'@
+        Set-Content -LiteralPath $oobeXmlPath -Value $oobeXml -Encoding UTF8 -ErrorAction Stop
+        Write-Log -msg "Created Oobe.xml with Netherlands default location at '$oobeXmlPath'."
+        Write-Host "[DONE]" -ForegroundColor Green
+    }
+    catch {
+        Write-Log -msg "Failed to create Netherlands Oobe.xml: $($_.Exception.Message)"
+        throw
+    }
+}
+else {
+    Write-Log -msg "Default OOBE region was not changed"
+}
+
 # Hide the Windows Chat taskbar icon
 Write-Log -msg "Hiding the Windows Chat taskbar icon"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
@@ -2045,7 +2135,7 @@ if ($DoTPMBypass) {
 
     try {
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
         $bootImageMounted = $true
 
         $regOutput = & reg.exe load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1
@@ -2253,7 +2343,7 @@ if ($DoDriverIntegrate) {
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
 
         # Mount boot.wim, Add drivers, and unmount
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
         Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
         Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
 

@@ -1,0 +1,128 @@
+{
+  "SchemaVersion": 1,
+  "Description": "Known optional installed Windows capabilities. Recommended removes catalogued optional capabilities not listed in the profile Keep array; unknown capabilities are preserved.",
+  "Capabilities": [
+    {
+      "Id": "hello-face",
+      "Name": "Windows Hello Face",
+      "NamePatterns": [
+        "Hello.Face*"
+      ],
+      "Category": "Security",
+      "Description": "Windows Hello facial recognition capability",
+      "DefaultKeep": true,
+      "Protected": true
+    },
+    {
+      "Id": "internet-explorer",
+      "Name": "Internet Explorer optional component",
+      "NamePatterns": [
+        "Browser.InternetExplorer*",
+        "Internet-Explorer*"
+      ],
+      "Category": "Browser",
+      "Description": "Legacy Internet Explorer optional capability",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-handwriting",
+      "Name": "Handwriting recognition",
+      "NamePatterns": [
+        "Language.Handwriting~~~{Language}*"
+      ],
+      "Category": "Language",
+      "Description": "Handwriting recognition support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-ocr",
+      "Name": "Optical character recognition",
+      "NamePatterns": [
+        "Language.OCR~~~{Language}*"
+      ],
+      "Category": "Language",
+      "Description": "OCR support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-speech",
+      "Name": "Speech recognition",
+      "NamePatterns": [
+        "Language.Speech~~~{Language}*"
+      ],
+      "Category": "Language",
+      "Description": "Speech recognition support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-text-to-speech",
+      "Name": "Text-to-speech",
+      "NamePatterns": [
+        "Language.TextToSpeech~~~{Language}*"
+      ],
+      "Category": "Language",
+      "Description": "Text-to-speech support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "math-recognizer",
+      "Name": "Math Recognizer",
+      "NamePatterns": [
+        "MathRecognizer*"
+      ],
+      "Category": "Utilities",
+      "Description": "Handwritten mathematical expression recognition",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "media-player",
+      "Name": "Windows Media Player",
+      "NamePatterns": [
+        "Media.WindowsMediaPlayer*"
+      ],
+      "Category": "Media",
+      "Description": "Legacy Windows Media Player capability",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "powershell-ise",
+      "Name": "Windows PowerShell ISE",
+      "NamePatterns": [
+        "Microsoft.Windows.PowerShell.ISE*"
+      ],
+      "Category": "Developer",
+      "Description": "Legacy PowerShell Integrated Scripting Environment",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "steps-recorder",
+      "Name": "Steps Recorder",
+      "NamePatterns": [
+        "App.StepsRecorder*"
+      ],
+      "Category": "Utilities",
+      "Description": "Legacy Steps Recorder component",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "wordpad",
+      "Name": "WordPad",
+      "NamePatterns": [
+        "Microsoft.Windows.WordPad*"
+      ],
+      "Category": "Utilities",
+      "Description": "Legacy WordPad capability",
+      "DefaultKeep": false,
+      "Protected": false
+    }
+  ]
+}

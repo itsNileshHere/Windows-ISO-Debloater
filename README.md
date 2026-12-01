@@ -77,7 +77,7 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
                                   # Default: no; PowerShell cmdlets are tried first, with native DISM fallback
 -AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
 -AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
--AppxProfilePath "path\\profile.json" # JSON keep profile; used with CustomProfile
+-AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile
 -CapabilitiesRemove "yes"         # Remove selected Windows capabilities/packages [Default: yes]
 -AIRemove "yes"                   # Remove optional AI components on Windows 11 [Default: no]
 -TPMBypass "yes"                  # Apply the optional LabConfig setup-check bypass [Default: no]
@@ -94,31 +94,31 @@ Examples:
 
 ```powershell
 # Interactive mode with the AppX mode prompt
-.\\isoDebloaterScript.ps1
+.\isoDebloaterScript.ps1
 
 # Use the recommended AppX keep profile
-.\\isoDebloaterScript.ps1 -AppxMode Recommended
+.\isoDebloaterScript.ps1 -AppxMode Recommended
 
 # Interactively choose which discovered AppX applications to keep
-.\\isoDebloaterScript.ps1 -AppxMode Interactive
+.\isoDebloaterScript.ps1 -AppxMode Interactive
 
 # Apply a saved custom AppX keep profile
-.\\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\\Profiles\\AppX\\MyProfile.json"
+.\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\Profiles\AppX\MyProfile.json"
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
-.\\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\\ISO\\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\\ISO\\Windows-custom.iso"
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
-.\\isoDebloaterScript.ps1 -isoPath "C:\\ISO\\Windows.iso" -TPMBypass yes
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\\Windows.iso" -TPMBypass yes
 
 # Allow Windows to use its default automatic Device Encryption behavior
-.\\isoDebloaterScript.ps1 -DisableDeviceEncryption no
+.\isoDebloaterScript.ps1 -DisableDeviceEncryption no
 
 # Remove optional AI components
-.\\isoDebloaterScript.ps1 -AIRemove yes
+.\isoDebloaterScript.ps1 -AIRemove yes
 
 # Integrate Intel RST/VMD drivers
-.\\isoDebloaterScript.ps1 -isoPath "C:\\ISO\\Windows.iso" -DriverIntegrate yes
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\\Windows.iso" -DriverIntegrate yes
 ```
 
 ## Step-by-step usage

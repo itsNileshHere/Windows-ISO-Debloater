@@ -1,18 +1,53 @@
-# $scriptUrl = "https://raw.githubusercontent.com/itsNileshHere/Windows-ISO-Debloater/main/isoDebloaterScript.ps1"
-$scriptUrl = "https://itsnileshhere.github.io/Windows-ISO-Debloater/isoDebloaterScript.ps1"
-$autounattendXmlUrl = "https://itsnileshhere.github.io/Windows-ISO-Debloater/autounattend.xml"
+# Download the current fork's script and its companion files.
+$scriptUrl = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/main/isoDebloaterScript.ps1"
+$autounattendXmlUrl = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/main/autounattend.xml"
 
-$scriptDirectory = "$env:SystemDrive\scriptdir"
+$scriptDirectory = Join-Path -Path $env:TEMP -ChildPath "WID\Sctipt"
 
-if (-not (Test-Path -Path $scriptDirectory -PathType Container)) {
-    New-Item -ItemType Directory -Path $scriptDirectory > $null 2>&1
-}
+New-Item -ItemType Directory -Path $scriptDirectory -Force -ErrorAction Stop | Out-Null
 
 $scriptPath = Join-Path -Path $scriptDirectory -ChildPath "isoDebloaterScript.ps1"
-$XmlPath = Join-Path -Path $scriptDirectory -ChildPath "autounattend.xml"
+$xmlPath = Join-Path -Path $scriptDirectory -ChildPath "autounattend.xml"
 
-Invoke-WebRequest -Uri $scriptUrl -OutFile $scriptPath
-Invoke-WebRequest -Uri $autounattendXmlUrl -OutFile $XmlPath
+Invoke-WebRequest -Uri $scriptUrl -OutFile $scriptPath -UseBasicParsing -ErrorAction Stop
+Invoke-WebRequest -Uri $autounattendXmlUrl -OutFile $xmlPath -UseBasicParsing -ErrorAction Stop
+
+# Download a repository directory recursively while preserving its structure.
+function Download-GitHubDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationPath
+    )
+
+    $encodedPath = (($RepositoryPath -split "/") | ForEach-Object {
+        [uri]::EscapeDataString($_)
+    }) -join "/"
+
+    $apiUrl = "https://api.github.com/repos/YAGOPOP/Windows-ISO-Debloater/contents/$encodedPath?ref=main"
+    $items = Invoke-RestMethod -Uri $apiUrl -Headers @{
+        "User-Agent" = "Windows-ISO-Debloater-Bootstrap"
+    } -ErrorAction Stop
+
+    foreach ($item in @($items)) {
+        if ($item.type -eq "dir") {
+            $subdirectory = Join-Path -Path $DestinationPath -ChildPath $item.name
+            New-Item -ItemType Directory -Path $subdirectory -Force -ErrorAction Stop | Out-Null
+
+            Download-GitHubDirectory -RepositoryPath $item.path -DestinationPath $subdirectory
+        }
+        elseif ($item.type -eq "file") {
+            $destinationFile = Join-Path -Path $DestinationPath -ChildPath $item.name
+            Invoke-WebRequest -Uri $item.download_url -OutFile $destinationFile -UseBasicParsing -ErrorAction Stop
+        }
+    }
+}
+
+$dataDirectory = Join-Path -Path $scriptDirectory -ChildPath "Data"
+New-Item -ItemType Directory -Path $dataDirectory -Force -ErrorAction Stop | Out-Null
+Download-GitHubDirectory -RepositoryPath "Data" -DestinationPath $dataDirectory
 
 function Test-WindowsTerminalInstalled {
     $terminalPath = "$env:LocalAppData\Microsoft\WindowsApps\wt.exe"

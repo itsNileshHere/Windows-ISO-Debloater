@@ -1,0 +1,534 @@
+{
+  "SchemaVersion": 1,
+  "Description": "Known optional provisioned AppX applications. Recommended removes catalog entries not listed in the profile Keep array; unknown inventory records are preserved.",
+  "Apps": [
+    {
+      "Id": "clipchamp",
+      "Name": "Clipchamp",
+      "DisplayNames": [
+        "Clipchamp"
+      ],
+      "Category": "Media",
+      "Description": "Clipchamp video editor",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "cortana",
+      "Name": "Cortana",
+      "DisplayNames": [
+        "Microsoft.549981C3F5F10"
+      ],
+      "Category": "Assistant",
+      "Description": "Cortana app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "bing-news",
+      "Name": "Bing News",
+      "DisplayNames": [
+        "Microsoft.BingNews"
+      ],
+      "Category": "News",
+      "Description": "Bing News",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "bing-search",
+      "Name": "Bing Search",
+      "DisplayNames": [
+        "Microsoft.BingSearch"
+      ],
+      "Category": "Search",
+      "Description": "Bing Search app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "bing-weather",
+      "Name": "Bing Weather",
+      "DisplayNames": [
+        "Microsoft.BingWeather"
+      ],
+      "Category": "Weather",
+      "Description": "Bing Weather app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-app",
+      "Name": "Xbox",
+      "DisplayNames": [
+        "Microsoft.GamingApp"
+      ],
+      "Category": "Gaming",
+      "Description": "Xbox app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "get-help",
+      "Name": "Get Help",
+      "DisplayNames": [
+        "Microsoft.GetHelp"
+      ],
+      "Category": "Support",
+      "Description": "Windows Get Help app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "get-started",
+      "Name": "Get Started",
+      "DisplayNames": [
+        "Microsoft.Getstarted"
+      ],
+      "Category": "Help",
+      "Description": "Windows tips and onboarding app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "3d-viewer",
+      "Name": "3D Viewer",
+      "DisplayNames": [
+        "Microsoft.Microsoft3DViewer"
+      ],
+      "Category": "Graphics",
+      "Description": "3D model viewer",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "office-hub",
+      "Name": "Microsoft 365 (Office Hub)",
+      "DisplayNames": [
+        "Microsoft.MicrosoftOfficeHub"
+      ],
+      "Category": "Productivity",
+      "Description": "Microsoft 365 and Office hub",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "solitaire",
+      "Name": "Microsoft Solitaire Collection",
+      "DisplayNames": [
+        "Microsoft.MicrosoftSolitaireCollection"
+      ],
+      "Category": "Gaming",
+      "Description": "Solitaire collection",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "sticky-notes",
+      "Name": "Sticky Notes",
+      "DisplayNames": [
+        "Microsoft.MicrosoftStickyNotes"
+      ],
+      "Category": "Productivity",
+      "Description": "Sticky notes",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "mixed-reality-portal",
+      "Name": "Mixed Reality Portal",
+      "DisplayNames": [
+        "Microsoft.MixedReality.Portal"
+      ],
+      "Category": "Mixed Reality",
+      "Description": "Mixed Reality Portal",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "paint-3d",
+      "Name": "Paint 3D",
+      "DisplayNames": [
+        "Microsoft.MSPaint"
+      ],
+      "Category": "Graphics",
+      "Description": "Legacy Paint 3D application",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "onenote",
+      "Name": "OneNote",
+      "DisplayNames": [
+        "Microsoft.Office.OneNote"
+      ],
+      "Category": "Productivity",
+      "Description": "OneNote application",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "outlook",
+      "Name": "Outlook",
+      "DisplayNames": [
+        "Microsoft.OutlookForWindows"
+      ],
+      "Category": "Productivity",
+      "Description": "New Outlook for Windows",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "paint",
+      "Name": "Paint",
+      "DisplayNames": [
+        "Microsoft.Paint"
+      ],
+      "Category": "Graphics",
+      "Description": "Microsoft Paint",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "people",
+      "Name": "People",
+      "DisplayNames": [
+        "Microsoft.People"
+      ],
+      "Category": "Communication",
+      "Description": "People contacts app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "power-automate",
+      "Name": "Power Automate",
+      "DisplayNames": [
+        "Microsoft.PowerAutomateDesktop"
+      ],
+      "Category": "Productivity",
+      "Description": "Power Automate Desktop",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "skype",
+      "Name": "Skype",
+      "DisplayNames": [
+        "Microsoft.SkypeApp"
+      ],
+      "Category": "Communication",
+      "Description": "Skype app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "store-purchase-app",
+      "Name": "Microsoft Store Purchase App",
+      "DisplayNames": [
+        "Microsoft.StorePurchaseApp"
+      ],
+      "Category": "Store",
+      "Description": "Microsoft Store purchase and licensing app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "to-do",
+      "Name": "Microsoft To Do",
+      "DisplayNames": [
+        "Microsoft.Todos"
+      ],
+      "Category": "Productivity",
+      "Description": "Microsoft To Do",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "wallet",
+      "Name": "Wallet",
+      "DisplayNames": [
+        "Microsoft.Wallet"
+      ],
+      "Category": "Finance",
+      "Description": "Wallet app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "dev-home",
+      "Name": "Dev Home",
+      "DisplayNames": [
+        "Microsoft.Windows.DevHome"
+      ],
+      "Category": "Developer",
+      "Description": "Dev Home",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "people-experience-host",
+      "Name": "People Experience Host",
+      "DisplayNames": [
+        "Microsoft.Windows.PeopleExperienceHost"
+      ],
+      "Category": "Communication",
+      "Description": "People experience host",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "teams",
+      "Name": "Teams",
+      "DisplayNames": [
+        "Microsoft.Windows.Teams"
+      ],
+      "Category": "Communication",
+      "Description": "Windows Teams package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "calculator",
+      "Name": "Calculator",
+      "DisplayNames": [
+        "Microsoft.WindowsCalculator"
+      ],
+      "Category": "Utilities",
+      "Description": "Windows Calculator",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "mail-calendar",
+      "Name": "Mail and Calendar",
+      "DisplayNames": [
+        "Microsoft.WindowsCommunicationsapps"
+      ],
+      "Category": "Communication",
+      "Description": "Legacy Mail and Calendar apps",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "feedback-hub",
+      "Name": "Feedback Hub",
+      "DisplayNames": [
+        "Microsoft.WindowsFeedbackHub"
+      ],
+      "Category": "System",
+      "Description": "Windows Feedback Hub",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "maps",
+      "Name": "Maps",
+      "DisplayNames": [
+        "Microsoft.WindowsMaps"
+      ],
+      "Category": "Maps",
+      "Description": "Windows Maps",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "notepad",
+      "Name": "Notepad",
+      "DisplayNames": [
+        "Microsoft.WindowsNotepad"
+      ],
+      "Category": "Utilities",
+      "Description": "Windows Notepad",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "sound-recorder",
+      "Name": "Sound Recorder",
+      "DisplayNames": [
+        "Microsoft.WindowsSoundRecorder"
+      ],
+      "Category": "Media",
+      "Description": "Windows Sound Recorder",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "windows-store",
+      "Name": "Microsoft Store",
+      "DisplayNames": [
+        "Microsoft.WindowsStore"
+      ],
+      "Category": "Store",
+      "Description": "Microsoft Store application package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-tcui",
+      "Name": "Xbox TCUI",
+      "DisplayNames": [
+        "Microsoft.Xbox.TCUI"
+      ],
+      "Category": "Gaming",
+      "Description": "Xbox title-callable UI",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-app-legacy",
+      "Name": "Xbox app (legacy)",
+      "DisplayNames": [
+        "Microsoft.XboxApp"
+      ],
+      "Category": "Gaming",
+      "Description": "Legacy Xbox app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-game-overlay",
+      "Name": "Xbox Game Overlay",
+      "DisplayNames": [
+        "Microsoft.XboxGameOverlay"
+      ],
+      "Category": "Gaming",
+      "Description": "Xbox game overlay",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-game-bar",
+      "Name": "Xbox Game Bar",
+      "DisplayNames": [
+        "Microsoft.XboxGamingOverlay"
+      ],
+      "Category": "Gaming",
+      "Description": "Xbox Game Bar overlay",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "xbox-speech",
+      "Name": "Xbox Speech to Text Overlay",
+      "DisplayNames": [
+        "Microsoft.XboxSpeechToTextOverlay"
+      ],
+      "Category": "Gaming",
+      "Description": "Xbox speech recognition overlay",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "phone-link",
+      "Name": "Phone Link",
+      "DisplayNames": [
+        "Microsoft.YourPhone"
+      ],
+      "Category": "Communication",
+      "Description": "Phone Link",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "media-player",
+      "Name": "Media Player",
+      "DisplayNames": [
+        "Microsoft.ZuneMusic"
+      ],
+      "Category": "Media",
+      "Description": "Media Player app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "movies-tv",
+      "Name": "Movies & TV",
+      "DisplayNames": [
+        "Microsoft.ZuneVideo"
+      ],
+      "Category": "Media",
+      "Description": "Movies & TV app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "microsoft-family",
+      "Name": "Microsoft Family",
+      "DisplayNames": [
+        "MicrosoftCorporationII.MicrosoftFamily"
+      ],
+      "Category": "Family",
+      "Description": "Microsoft Family app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "quick-assist",
+      "Name": "Quick Assist",
+      "DisplayNames": [
+        "MicrosoftCorporationII.QuickAssist"
+      ],
+      "Category": "Support",
+      "Description": "Quick Assist remote support app",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "teams-legacy",
+      "Name": "Teams (legacy)",
+      "DisplayNames": [
+        "MicrosoftTeams"
+      ],
+      "Category": "Communication",
+      "Description": "Legacy Microsoft Teams package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "windows-web-experience",
+      "Name": "Windows Web Experience",
+      "DisplayNames": [
+        "MicrosoftWindows.Client.WebExperience"
+      ],
+      "Category": "System",
+      "Description": "Windows Widgets and web experience",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "cross-device",
+      "Name": "Cross-device experience",
+      "DisplayNames": [
+        "MicrosoftWindows.CrossDevice"
+      ],
+      "Category": "Communication",
+      "Description": "Windows cross-device experience",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "teams-consumer",
+      "Name": "Microsoft Teams",
+      "DisplayNames": [
+        "MSTeams"
+      ],
+      "Category": "Communication",
+      "Description": "Microsoft Teams package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "cbs-preview",
+      "Name": "CBS Preview",
+      "DisplayNames": [
+        "Windows.CBSPreview"
+      ],
+      "Category": "System",
+      "Description": "CBS preview application package",
+      "DefaultKeep": false,
+      "Protected": false
+    }
+  ]
+}

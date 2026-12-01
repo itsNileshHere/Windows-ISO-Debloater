@@ -1273,7 +1273,8 @@ function Show-AppxSelectionDialog {
                         Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
                         Keep = @($keepIds | Sort-Object)
                         Remove = @($removeIds | Sort-Object)
-                        RemoveAllKnown = (@($keepIds | Where-Object { $_ -notlike "display:*" }).Count -eq 0)
+                        $knownIds = @($Items | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id })
+                        RemoveAllKnown = ($knownIds.Count -gt 0 -and @($keepIds | Where-Object { $knownIds -contains $_ }).Count -eq 0)
                     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
                 }
             }

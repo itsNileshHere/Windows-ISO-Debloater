@@ -118,7 +118,7 @@ Examples:
 .\isoDebloaterScript.ps1 -AIRemove yes
 
 # Integrate Intel RST/VMD drivers
-.\isoDebloaterScript.ps1 -isoPath "C:\ISO\\Windows.iso" -DriverIntegrate yes
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\Windows.iso" -DriverIntegrate yes
 ```
 
 ## Step-by-step usage

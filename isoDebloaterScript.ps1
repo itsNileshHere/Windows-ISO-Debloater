@@ -10,6 +10,7 @@ param(
     [string]$outputISO = "",
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$OptimizeMount = "",
+    [ValidateSet("yes", "no")]$DisableAutoUpdate = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
@@ -917,6 +918,7 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
+$DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
@@ -1992,6 +1994,17 @@ reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t RE
 # Prevent the legacy Windows Mail app from running.
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
+
+# Disable automatic Windows Update when selected.
+if ($DoDisableAutoUpdate) {
+    Write-Host -NoNewline ("  Disabling automatic Windows Updates".PadRight($statusColumn))
+    Write-Log -msg "Disabling automatic Windows Updates"
+    reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" /v "NoAutoUpdate" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+    Write-Host "[DONE]" -ForegroundColor Green
+}
+else {
+    Write-Log -msg "Automatic Windows Update policy was not modified"
+}
 
 # Prevent automatic Device Encryption when explicitly selected in the main menu.
 if ($DoDisableDeviceEncryption) {

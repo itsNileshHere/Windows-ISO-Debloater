@@ -10,6 +10,8 @@ param(
     [string]$outputISO = "",
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
+    [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
+    [string]$AppxProfilePath = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
@@ -24,6 +26,18 @@ param(
 if ($noPrompt) {
     $missing = @("isoPath","winEdition","outputISO") | Where-Object { [string]::IsNullOrWhiteSpace((Get-Variable $_).Value) }
     if ($missing) { Write-Error "When using -noPrompt, these parameters are required: $($missing -join ', ')"; Exit 1 }
+    if ($AppxMode -eq "Interactive" -and $AppxRemove -ne "no") {
+        Write-Error "-AppxMode Interactive cannot be used with -noPrompt."
+        Exit 1
+    }
+    if ($AppxMode -eq "CustomProfile" -and $AppxRemove -ne "no" -and [string]::IsNullOrWhiteSpace($AppxProfilePath)) {
+        Write-Error "-AppxProfilePath is required when -AppxMode CustomProfile is used with -noPrompt."
+        Exit 1
+    }
+}
+if ($AppxProfilePath -and $AppxMode -and $AppxMode -ne "CustomProfile") {
+    Write-Error "-AppxProfilePath can only be used with -AppxMode CustomProfile."
+    Exit 1
 }
 
 # Disable Pause if -noprompt is used
@@ -50,6 +64,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             $outputISO = [System.IO.Path]::GetFullPath($outputISO)
         }
     }
+    if ($AppxProfilePath -and -not [System.IO.Path]::IsPathRooted($AppxProfilePath)) {
+        $AppxProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $AppxProfilePath))
+    }
 
     $params = @()
     $PSBoundParameters.GetEnumerator() | ForEach-Object {
@@ -58,6 +75,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             # Use resolved paths for isoPath and outputISO
             if ($_.Key -eq 'isoPath' -and $isoPath) { $params += "-$($_.Key)", "`"$isoPath`"" }
             elseif ($_.Key -eq 'outputISO' -and $outputISO) { $params += "-$($_.Key)", "`"$outputISO`"" }
+            elseif ($_.Key -eq 'AppxProfilePath' -and $AppxProfilePath) { $params += "-$($_.Key)", "`"$AppxProfilePath`"" }
             else { $params += "-$($_.Key)", "`"$($_.Value)`"" }
         }
     }
@@ -84,13 +102,14 @@ Write-Host "`n*Important Notes: " -ForegroundColor Yellow
 Write-Host "  1. Some prompts will appear during the process."
 Write-Host "  2. Administrative privileges are required to run this script."
 Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. To keep an AppX package, comment out its matching pattern in the script."
+Write-Host "  4. AppX applications can be managed with a Recommended profile, an interactive keep list, or a custom profile."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
 $scriptDirectory = "$PSScriptRoot"
+if ([string]::IsNullOrWhiteSpace($scriptDirectory)) { $scriptDirectory = (Get-Location).Path }
 
 # Temporary workspace and logs
 $script:WIDRoot = Join-Path -Path $env:TEMP -ChildPath 'WID'
@@ -855,7 +874,7 @@ $langCode = $WimDetails.Language; Write-Log -msg "Detected Language: $langCode"
 $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $buildNumber"
 
 Write-Host
-$DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
+$DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
@@ -868,69 +887,7 @@ $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -Defaul
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
-# To keep an AppX package, comment out its matching pattern below.
-# Match provisioned AppX packages by DisplayName (case-insensitive alphabetical order).
-# PackageName is kept internal and used only as the DISM removal identifier.
-$appxPatternsToRemove = @(
-    "Clipchamp.Clipchamp",                          # Clipchamp
-    "Microsoft.549981C3F5F10",                      # Cortana
-    "Microsoft.BingNews",                           # Bing News
-    "Microsoft.BingSearch",                         # Bing Search
-    "Microsoft.BingWeather",                        # Bing Weather (removing breaks Widgets)
-    "Microsoft.GamingApp",                          # Xbox
-    "Microsoft.GetHelp",                            # Get Help
-    "Microsoft.Getstarted",                         # Get Started
-    "Microsoft.Microsoft3DViewer",                  # 3D Viewer
-    "Microsoft.MicrosoftOfficeHub",                 # Office Hub
-    "Microsoft.MicrosoftSolitaireCollection",       # Solitaire Collection
-    "Microsoft.MicrosoftStickyNotes",               # Sticky Notes
-    "Microsoft.MixedReality.Portal",                # Mixed Reality Portal
-    "Microsoft.MSPaint",                            # Paint 3D (Windows 10)
-    "Microsoft.Office.OneNote",                     # OneNote
-    "Microsoft.OutlookForWindows",                  # Outlook
-    "Microsoft.Paint",                              # Paint
-    "Microsoft.People",                             # People
-    "Microsoft.PowerAutomateDesktop",               # Power Automate
-    "Microsoft.SkypeApp",                           # Skype
-    "Microsoft.StorePurchaseApp",                   # Microsoft Store app
-    "Microsoft.Todos",                              # To Do
-    "Microsoft.Wallet",                             # Wallet
-    "Microsoft.Windows.DevHome",                    # Dev Home
-    "Microsoft.Windows.PeopleExperienceHost",       # People Experience Host
-    "Microsoft.Windows.Teams",                      # Teams
-    "Microsoft.WindowsCalculator",                  # Calculator
-    "Microsoft.WindowsCommunicationsapps",         # Mail and Calendar
-    "Microsoft.WindowsFeedbackHub",                 # Feedback Hub
-    "Microsoft.WindowsMaps",                        # Maps
-    "Microsoft.WindowsNotepad",                     # Notepad
-    "Microsoft.WindowsSoundRecorder",               # Sound Recorder
-    "Microsoft.WindowsStore",                       # Microsoft Store service
-    "Microsoft.Xbox.TCUI",                          # Xbox Title Callable UI
-    "Microsoft.XboxApp",                            # Xbox app (Windows 10)
-    "Microsoft.XboxGameOverlay",                    # Xbox Game Overlay
-    "Microsoft.XboxGamingOverlay",                  # Xbox Game Bar
-    "Microsoft.XboxSpeechToTextOverlay",            # Xbox speech-to-text overlay
-    "Microsoft.YourPhone",                          # Phone Link
-    "Microsoft.ZuneMusic",                          # Media Player
-    "Microsoft.ZuneVideo",                           # Movies & TV
-    "MicrosoftCorporationII.MicrosoftFamily",       # Microsoft Family
-    "MicrosoftCorporationII.QuickAssist",           # Quick Assist
-    "MicrosoftTeams",                               # Teams (legacy)
-    "MicrosoftWindows.Client.WebExperience",        # Windows Widgets and web UI
-    "MicrosoftWindows.CrossDevice",                 # Cross-device experience
-    "MSTeams",                                      # Teams
-    "Windows.CBSPreview"                            # CBS Preview
-
-    # Optional packages (disabled by default; uncomment to include).
-    # "Microsoft.ApplicationCompatibilityEnhancements", # Compatibility for older games and apps (caution)
-    # "Microsoft.SecHealthUI",                          # Windows Security (caution)
-    # "Microsoft.WindowsAlarms",                        # Alarms
-    # "Microsoft.WindowsCamera",                        # Camera
-    # "Microsoft.Windows.Photos",                        # Photos
-    # "Microsoft.XboxIdentityProvider"                   # Xbox Identity Provider (removal may break some Xbox games)
-)
-
-# Windows capabilities to remove (case-insensitive alphabetical order).
+# Windows capabilities removal rules (kept separate from AppX profiles).
 $capabilitiesToRemove = @(
     "App.StepsRecorder*",
     "Browser.InternetExplorer*",
@@ -979,12 +936,6 @@ function Remove-Packages {
     # Each category is queried once. Matching and removal then operate on the
     # resulting DISM objects rather than re-querying DISM for every pattern.
     $config = @{
-        'AppX' = @{
-            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop }
-            FilterProperty = 'DisplayName'
-            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
-            LogPrefix = 'AppX package'
-        }
         'Capability' = @{
             GetCommand = { Get-WindowsCapability -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'Name'
@@ -1049,9 +1000,7 @@ function Remove-Packages {
                 continue
             }
 
-            # DisplayName is the matching and presentation value; PackageName
-            # remains the internal unique identity required by DISM removal.
-            $identity = if ($PackageType -eq 'AppX') { [string]$item.PackageName } else { $itemName }
+            $identity = $itemName
             if ([string]::IsNullOrWhiteSpace($identity)) {
                 continue
             }
@@ -1109,15 +1058,560 @@ function Remove-Packages {
 
     Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed."
 }
-$allPatterns = $appxPatternsToRemove + $capabilitiesToRemove + $windowsPackagesToRemove
+
+# Resolve bundled AppX data files. When the script is launched without its
+# repository folder (for example through irm | iex), cache the files locally.
+function Resolve-AppxDataFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RelativePath)
+
+    $localPath = Join-Path -Path $scriptDirectory -ChildPath $RelativePath
+    if (Test-Path -LiteralPath $localPath -PathType Leaf) {
+        return (Get-Item -LiteralPath $localPath).FullName
+    }
+
+    # A per-run cache avoids silently reusing stale catalogs after a script update.
+    $cacheRoot = Join-Path -Path (Join-Path -Path $script:WIDRoot -ChildPath "AppXData") -ChildPath $runId
+    $cachePath = Join-Path -Path $cacheRoot -ChildPath $RelativePath
+
+    $cacheDirectory = Split-Path -Path $cachePath -Parent
+    New-Item -ItemType Directory -Path $cacheDirectory -Force -ErrorAction Stop | Out-Null
+    $relativeUrlPath = $RelativePath -replace "\\", "/"
+
+    foreach ($ref in @("main", "feature/appx-keep-profile")) {
+        $url = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/$ref/$relativeUrlPath"
+        $downloadPath = "$cachePath.download"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $downloadPath -UseBasicParsing -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) {
+                throw "Download completed without creating the expected file."
+            }
+            Move-Item -LiteralPath $downloadPath -Destination $cachePath -Force -ErrorAction Stop
+            Write-Log -msg "Downloaded AppX data file '$RelativePath' from repository ref '$ref'."
+            return $cachePath
+        }
+        catch {
+            Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
+            Write-Log -msg "Unable to download AppX data file '$RelativePath' from '$ref': $($_.Exception.Message)"
+        }
+    }
+
+    throw "AppX data file '$RelativePath' was not found locally and could not be downloaded."
+}
+
+function Resolve-AppxMode {
+    [CmdletBinding()]
+    param([string]$RequestedMode, [string]$ProfilePath)
+
+    if ($RequestedMode) { return $RequestedMode }
+    if ($ProfilePath) { return "CustomProfile" }
+    if ($noPrompt) { return "Recommended" }
+
+    Write-Host ([Environment]::NewLine + "AppX selection mode:") -ForegroundColor Cyan
+    Write-Host "  [1] Recommended profile (remove known optional apps; keep unknown apps)"
+    Write-Host "  [2] Interactive selection (choose what to keep)"
+    Write-Host "  [3] Custom profile (load a JSON keep profile)"
+    do {
+        $choice = Read-Host "Select mode [1]"
+        if ([string]::IsNullOrWhiteSpace($choice) -or $choice -eq "1") { return "Recommended" }
+        if ($choice -eq "2") { return "Interactive" }
+        if ($choice -eq "3") { return "CustomProfile" }
+        Write-Warning "Enter 1, 2, or 3."
+    } while ($true)
+}
+
+function Select-AppxProfileFile {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.InitialDirectory = $scriptDirectory
+    $dialog.Filter = "AppX profiles (*.json)|*.json|All files (*.*)|*.*"
+    $dialog.Title = "Select AppX keep profile"
+    $dialog.CheckFileExists = $true
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dialog.FileName }
+        return $null
+    }
+    finally { $dialog.Dispose() }
+}
+
+function Show-AppxSelectionDialog {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object[]]$Items)
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Windows ISO Debloater - AppX selection"
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.Size = New-Object System.Drawing.Size(900, 650)
+    $form.MinimumSize = New-Object System.Drawing.Size(760, 500)
+    $form.ShowInTaskbar = $true
+
+    $description = New-Object System.Windows.Forms.Label
+    $description.Location = New-Object System.Drawing.Point(12, 12)
+    $description.Size = New-Object System.Drawing.Size(850, 42)
+    $description.Text = "Checked applications will be kept. Unchecked catalogued optional apps will be removed. Unknown apps are kept by default; unchecking one is an explicit removal choice."
+    $form.Controls.Add($description)
+
+    $list = New-Object System.Windows.Forms.CheckedListBox
+    $list.Location = New-Object System.Drawing.Point(12, 60)
+    $list.Size = New-Object System.Drawing.Size(860, 475)
+    $list.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $list.CheckOnClick = $true
+    $list.IntegralHeight = $false
+    $list.Tag = $Items
+
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $item = $Items[$i]
+        $kind = if ($item.ManagedByAI) { "AI option" } elseif ($item.Protected) { "PROTECTED" } elseif (-not $item.IsKnown) { "UNKNOWN" } else { $item.Category }
+        $displayText = if ($item.Name -eq $item.DisplayName) { "{0}  |  {1}" -f $item.Name, $kind } else { "{0}  |  {1}  |  {2}" -f $item.Name, $kind, $item.DisplayName }
+        [void]$list.Items.Add($displayText)
+        $defaultChecked = [bool]($item.Protected -or $item.DefaultKeep -or -not $item.IsKnown)
+        $list.SetItemChecked($i, $defaultChecked)
+    }
+
+    $list.add_ItemCheck({
+        param($sender, $eventArgs)
+        $entry = $sender.Tag[$eventArgs.Index]
+        if ($entry.Protected -and $eventArgs.NewValue -eq [System.Windows.Forms.CheckState]::Unchecked) {
+            $eventArgs.NewValue = [System.Windows.Forms.CheckState]::Checked
+        }
+    })
+    $form.Controls.Add($list)
+
+    $keepAll = New-Object System.Windows.Forms.Button
+    $keepAll.Text = "Keep all"
+    $keepAll.Location = New-Object System.Drawing.Point(12, 545)
+    $keepAll.Size = New-Object System.Drawing.Size(100, 30)
+    $keepAll.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $keepAll.Tag = $list
+    $keepAll.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        for ($index = 0; $index -lt $targetList.Items.Count; $index++) { $targetList.SetItemChecked($index, $true) }
+    })
+    $form.Controls.Add($keepAll)
+
+    $recommended = New-Object System.Windows.Forms.Button
+    $recommended.Text = "Recommended"
+    $recommended.Location = New-Object System.Drawing.Point(120, 545)
+    $recommended.Size = New-Object System.Drawing.Size(115, 30)
+    $recommended.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $recommended.Tag = $list
+    $recommended.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
+        for ($index = 0; $index -lt $entries.Count; $index++) {
+            $entry = $entries[$index]
+            $keep = [bool]($entry.Protected -or $entry.DefaultKeep -or -not $entry.IsKnown)
+            $targetList.SetItemChecked($index, $keep)
+        }
+    })
+    $form.Controls.Add($recommended)
+
+    $clear = New-Object System.Windows.Forms.Button
+    $clear.Text = "Clear optional"
+    $clear.Location = New-Object System.Drawing.Point(243, 545)
+    $clear.Size = New-Object System.Drawing.Size(110, 30)
+    $clear.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $clear.Tag = $list
+    $clear.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
+        for ($index = 0; $index -lt $entries.Count; $index++) {
+            if ($entries[$index].IsKnown -and -not $entries[$index].Protected) { $targetList.SetItemChecked($index, $false) }
+        }
+    })
+    $form.Controls.Add($clear)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = "OK"
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $ok.Location = New-Object System.Drawing.Point(690, 545)
+    $ok.Size = New-Object System.Drawing.Size(85, 30)
+    $ok.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($ok)
+
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = "Cancel"
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $cancel.Location = New-Object System.Drawing.Point(787, 545)
+    $cancel.Size = New-Object System.Drawing.Size(85, 30)
+    $cancel.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($cancel)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+
+    try {
+        if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+
+        $keepIds = @()
+        $removeIds = @()
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            if ($list.GetItemChecked($i)) { $keepIds += [string]$Items[$i].Id }
+            elseif (-not $Items[$i].Protected) { $removeIds += [string]$Items[$i].Id }
+        }
+
+        $savedProfilePath = $null
+        $saveChoice = [System.Windows.Forms.MessageBox]::Show(
+            $form,
+            "Save this selection as a reusable AppX profile?",
+            "Save AppX profile",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+        if ($saveChoice -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
+            $saveDialog.InitialDirectory = $scriptDirectory
+            $saveDialog.Filter = "AppX profiles (*.json)|*.json"
+            $saveDialog.Title = "Save AppX keep profile"
+            $saveDialog.FileName = "AppX-Custom.json"
+            $saveDialog.DefaultExt = "json"
+            $saveDialog.AddExtension = $true
+            $saveDialog.OverwritePrompt = $true
+            try {
+                if ($saveDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                    $savedProfilePath = $saveDialog.FileName
+                    $knownIds = @($Items | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id })
+                    $keptKnownIds = @($keepIds | Where-Object { $knownIds -contains $_ })
+                    $removeAllKnown = ($knownIds.Count -gt 0 -and $keptKnownIds.Count -eq 0)
+
+                    [PSCustomObject]@{
+                        SchemaVersion = 1
+                        Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
+                        Keep = @($keepIds | Sort-Object)
+                        Remove = @($removeIds | Sort-Object)
+                        RemoveAllKnown = $removeAllKnown
+                    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
+                }
+            }
+            finally { $saveDialog.Dispose() }
+        }
+
+        return [PSCustomObject]@{
+            Keep = @($keepIds)
+            Remove = @($removeIds)
+            SavedProfilePath = $savedProfilePath
+        }
+    }
+    finally { $form.Dispose() }
+}
+
+function Invoke-AppxRemovalWorkflow {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$MountPath)
+
+    try {
+        Write-Host ([Environment]::NewLine + "[INFO] Inventorying provisioned AppX applications...") -ForegroundColor Cyan
+        Write-Log -msg "Inventorying provisioned AppX applications"
+
+        $inventory = @(Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop)
+        Write-Log -msg "Provisioned AppX inventory contains $($inventory.Count) package records."
+        if ($inventory.Count -eq 0) {
+            Write-Host "  No provisioned AppX applications were found." -ForegroundColor Yellow
+            Write-Log -msg "No provisioned AppX packages found; AppX removal skipped."
+            return $false
+        }
+
+        $catalogPath = Resolve-AppxDataFile -RelativePath "Data/AppXCatalog.json"
+        $catalogDocument = Get-Content -LiteralPath $catalogPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($catalogDocument.SchemaVersion -ne 1 -or $null -eq $catalogDocument.Apps) {
+            throw "Unsupported or invalid AppX catalog schema in '$catalogPath'."
+        }
+
+        $catalogByDisplayName = @{}
+        $catalogById = @{}
+        foreach ($catalogItem in @($catalogDocument.Apps)) {
+            if ([string]::IsNullOrWhiteSpace([string]$catalogItem.Id) -or
+                [string]::IsNullOrWhiteSpace([string]$catalogItem.Name) -or
+                $null -eq $catalogItem.DisplayNames -or @($catalogItem.DisplayNames).Count -eq 0) {
+                throw "AppX catalog contains an entry without Id, Name, or DisplayNames."
+            }
+
+            $id = [string]$catalogItem.Id
+            if ($catalogById.ContainsKey($id)) { throw "Duplicate AppX catalog Id '$id'." }
+            $catalogById[$id] = $catalogItem
+
+            foreach ($displayName in @($catalogItem.DisplayNames)) {
+                $displayName = [string]$displayName
+                if ([string]::IsNullOrWhiteSpace($displayName)) { continue }
+                if ($catalogByDisplayName.ContainsKey($displayName)) {
+                    throw "DisplayName '$displayName' is assigned to more than one AppX catalog entry."
+                }
+                $catalogByDisplayName[$displayName] = $catalogItem
+            }
+        }
+
+        # AI provisioned packages are handled by the dedicated AIRemove option later.
+        # Show them in the AppX inventory, but do not offer a conflicting removal choice here.
+        $aiManagedPatterns = @(
+            "Microsoft.Windows.Copilot*",
+            "Microsoft.Copilot*",
+            "MicrosoftWindows.Client.AIX*",
+            "MicrosoftWindows.Client.CoPilot*",
+            "MicrosoftWindows.Client.CoreAI*",
+            "Microsoft.Windows.Ai.Copilot.Provider*",
+            "Microsoft.Edge.GameAssist*",
+            "Microsoft.Office.ActionsServer*",
+            "Microsoft.WritingAssistant*"
+        )
+
+        $groups = @{}
+        $invalidRecords = 0
+        foreach ($package in $inventory) {
+            $displayName = [string]$package.DisplayName
+            $packageName = [string]$package.PackageName
+            if ([string]::IsNullOrWhiteSpace($displayName) -or [string]::IsNullOrWhiteSpace($packageName)) {
+                $invalidRecords++
+                Write-Log -msg "Preserving an AppX inventory record with missing DisplayName or PackageName."
+                continue
+            }
+
+            $aiManaged = $false
+            foreach ($aiPattern in $aiManagedPatterns) {
+                if ($packageName -like $aiPattern) {
+                    $aiManaged = $true
+                    break
+                }
+            }
+
+            $catalogItem = if ($catalogByDisplayName.ContainsKey($displayName)) { $catalogByDisplayName[$displayName] } else { $null }
+            if ($aiManaged) {
+                $logicalId = "display:$displayName"
+                $friendlyName = $displayName
+                $category = "AI (managed by AI option)"
+                $isKnown = $false
+                $defaultKeep = $true
+                $protected = $true
+            }
+            elseif ($catalogItem) {
+                $logicalId = [string]$catalogItem.Id
+                $friendlyName = [string]$catalogItem.Name
+                $category = [string]$catalogItem.Category
+                $isKnown = $true
+                $defaultKeep = [bool]$catalogItem.DefaultKeep
+                $protected = [bool]$catalogItem.Protected
+            }
+            else {
+                $logicalId = "display:$displayName"
+                $friendlyName = $displayName
+                $category = "Unknown"
+                $isKnown = $false
+                $defaultKeep = $true
+                $protected = $false
+            }
+
+            if (-not $groups.ContainsKey($logicalId)) {
+                $groups[$logicalId] = [PSCustomObject]@{
+                    Id = $logicalId
+                    Name = $friendlyName
+                    DisplayName = $displayName
+                    Category = $category
+                    IsKnown = $isKnown
+                    DefaultKeep = $defaultKeep
+                    Protected = $protected
+                    ManagedByAI = $aiManaged
+                    PackageNames = @()
+                }
+            }
+
+            if ($groups[$logicalId].PackageNames -notcontains $packageName) {
+                $groups[$logicalId].PackageNames += $packageName
+            }
+        }
+
+        if ($groups.Count -eq 0) {
+            Write-Host "  No AppX records with usable identifiers were found; nothing will be removed." -ForegroundColor Yellow
+            Write-Log -msg "No AppX records with usable DisplayName and PackageName; AppX removal skipped."
+            return $false
+        }
+
+        $mode = Resolve-AppxMode -RequestedMode $AppxMode -ProfilePath $AppxProfilePath
+        $profileName = $mode
+        $keepIds = @()
+        $removeIds = @()
+
+        if ($mode -eq "Interactive") {
+            $selectionItems = @($groups.Values | Sort-Object Category, Name)
+            $selection = Show-AppxSelectionDialog -Items $selectionItems
+            if ($null -eq $selection) {
+                Write-Host "  AppX selection cancelled; no AppX packages were removed." -ForegroundColor Yellow
+                Write-Log -msg "Interactive AppX selection cancelled."
+                return $false
+            }
+            $keepIds = @($selection.Keep)
+            $removeIds = @($selection.Remove)
+            if ($selection.SavedProfilePath) {
+                Write-Host "  Saved AppX profile: $($selection.SavedProfilePath)" -ForegroundColor Green
+                Write-Log -msg "Saved AppX profile: $($selection.SavedProfilePath)"
+            }
+            $profileName = "Interactive selection"
+        }
+        else {
+            if ($mode -eq "Recommended") {
+                $profilePath = Resolve-AppxDataFile -RelativePath "Profiles/AppX/Recommended.json"
+            }
+            elseif ($mode -eq "CustomProfile") {
+                $profilePath = $AppxProfilePath
+                if (-not $profilePath) { $profilePath = Select-AppxProfileFile }
+                if (-not $profilePath) {
+                    Write-Host "  No AppX profile selected; no AppX packages were removed." -ForegroundColor Yellow
+                    Write-Log -msg "Custom AppX profile selection cancelled."
+                    return $false
+                }
+                if (-not [System.IO.Path]::IsPathRooted($profilePath)) {
+                    $profilePath = Join-Path -Path (Get-Location).Path -ChildPath $profilePath
+                }
+                $profilePath = (Resolve-Path -LiteralPath $profilePath -ErrorAction Stop).Path
+            }
+            else { throw "Unsupported AppX mode '$mode'." }
+
+            $profile = Get-Content -LiteralPath $profilePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($profile.SchemaVersion -ne 1 -or $null -eq $profile.PSObject.Properties["Keep"]) {
+                throw "AppX profile '$profilePath' must use SchemaVersion 1 and contain a Keep array."
+            }
+            $keepIds = @($profile.Keep | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $availableCatalogIds = @($groups.Values | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id } | Sort-Object -Unique)
+            $availableCatalogKeepIds = @($keepIds | Where-Object { $availableCatalogIds -contains $_ })
+            if ($mode -eq "CustomProfile" -and $availableCatalogIds.Count -gt 0 -and $availableCatalogKeepIds.Count -eq 0 -and -not [bool]$profile.RemoveAllKnown) {
+                throw "AppX profile keeps no catalogued application present in this image. Add RemoveAllKnown=true to explicitly allow removing every known optional app."
+            }
+            if ($null -ne $profile.Remove) {
+                $removeIds = @($profile.Remove | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            }
+            # Reject misspelled IDs instead of silently turning them into a broader removal plan.
+            # Dynamic display:<name> IDs are allowed for unknown apps explicitly selected in the UI.
+            foreach ($id in @($keepIds) + @($removeIds)) {
+                if (-not $catalogById.ContainsKey([string]$id) -and [string]$id -notmatch '^display:.+') {
+                    throw "AppX profile contains unknown catalog ID '$id'. Check the ID against Data/AppXCatalog.json."
+                }
+            }
+            $profileName = if ($profile.Name) { [string]$profile.Name } else { $mode }
+
+            $keepLookupCheck = @{}
+            foreach ($id in $keepIds) { $keepLookupCheck[$id] = $true }
+            foreach ($id in $removeIds) {
+                if ($keepLookupCheck.ContainsKey($id)) { throw "AppX profile lists '$id' in both Keep and Remove." }
+            }
+        }
+
+        $keepLookup = @{}
+        foreach ($id in $keepIds) { $keepLookup[[string]$id] = $true }
+        $removeLookup = @{}
+        foreach ($id in $removeIds) { $removeLookup[[string]$id] = $true }
+
+        $removalPlan = @()
+        $keptCount = 0
+        $unknownCount = 0
+        foreach ($group in $groups.Values) {
+            if (-not $group.IsKnown -and -not $group.ManagedByAI) { $unknownCount++ }
+
+            if ($group.Protected) {
+                $shouldRemove = $false
+                if ($removeLookup.ContainsKey($group.Id)) {
+                    Write-Log -msg "Ignoring removal request for protected AppX '$($group.Name)'."
+                }
+            }
+            elseif ($group.IsKnown) {
+                $shouldRemove = -not $keepLookup.ContainsKey($group.Id)
+            }
+            else {
+                $shouldRemove = $removeLookup.ContainsKey($group.Id)
+            }
+
+            if ($shouldRemove) { $removalPlan += $group } else { $keptCount++ }
+        }
+
+        $packageInstancesToRemove = 0
+        foreach ($group in $removalPlan) { $packageInstancesToRemove += $group.PackageNames.Count }
+
+        Write-Host ([Environment]::NewLine + "[INFO] AppX profile: $profileName") -ForegroundColor Cyan
+        Write-Host "  Inventory: $($inventory.Count) package records; $($groups.Count) logical applications; $unknownCount unknown; $invalidRecords preserved." -ForegroundColor DarkGray
+        Write-Host "  Plan: keep $keptCount applications; remove $($removalPlan.Count) applications ($packageInstancesToRemove package records)." -ForegroundColor DarkGray
+        Write-Log -msg "AppX profile '$profileName': $($groups.Count) logical apps; $keptCount kept; $($removalPlan.Count) selected for removal; $unknownCount unknown; $invalidRecords records preserved."
+
+        if ($removalPlan.Count -eq 0) {
+            Write-Host "  No AppX applications are selected for removal." -ForegroundColor Green
+            Write-Log -msg "AppX removal plan is empty."
+            return $true
+        }
+
+        Write-Host ([Environment]::NewLine + "  AppX removal preview:") -ForegroundColor Yellow
+        foreach ($group in @($removalPlan | Sort-Object Category, Name)) {
+            Write-Host ("    - {0} ({1} package records)" -f $group.Name, $group.PackageNames.Count)
+        }
+
+        if (-not $noPrompt) {
+            $confirm = Get-Confirmation -Question "Apply this AppX removal plan?" -DefaultValue $true -Description "$($removalPlan.Count) applications will be removed"
+            if (-not $confirm) {
+                Write-Host "  AppX removal skipped by user." -ForegroundColor Yellow
+                Write-Log -msg "AppX removal plan declined by user."
+                return $false
+            }
+        }
+
+        $removedApps = 0
+        $failedApps = 0
+        $removedRecords = 0
+        $failedRecords = 0
+        $orderedPlan = @($removalPlan | Sort-Object Category, Name)
+        for ($index = 0; $index -lt $orderedPlan.Count; $index++) {
+            $group = $orderedPlan[$index]
+            $counter = "[{0}/{1}]" -f ($index + 1), $orderedPlan.Count
+            Write-Host ("  {0} {1}" -f $counter, $group.Name) -NoNewline
+
+            $groupFailures = 0
+            foreach ($packageName in $group.PackageNames) {
+                try {
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $packageName -ErrorAction Stop } { dism.exe /image:$MountPath /Remove-ProvisionedAppxPackage /PackageName:$packageName }
+                    $removedRecords++
+                    Write-Log -msg "Removed AppX '$($group.Name)' (internal package identifier '$packageName')."
+                }
+                catch {
+                    $groupFailures++
+                    $failedRecords++
+                    Write-Log -msg "Failed to remove AppX '$($group.Name)' (internal package identifier '$packageName'): $($_.Exception.Message)"
+                }
+            }
+
+            if ($groupFailures -eq 0) {
+                $removedApps++
+                Write-Host " [REMOVED]" -ForegroundColor Green
+            }
+            elseif ($groupFailures -lt $group.PackageNames.Count) {
+                $failedApps++
+                Write-Host " [PARTIAL]" -ForegroundColor Yellow
+            }
+            else {
+                $failedApps++
+                Write-Host " [FAILED]" -ForegroundColor Red
+            }
+        }
+
+        Write-Host ([Environment]::NewLine + ("[INFO] AppX result: {0} applications removed/partially removed; {1} failed; {2} package records removed; {3} package records failed." -f $removedApps, $failedApps, $removedRecords, $failedRecords)) -ForegroundColor Cyan
+        Write-Log -msg "AppX removal summary: $removedApps app groups fully removed; $failedApps app groups had failures; $removedRecords package records removed; $failedRecords package records failed."
+        return ($failedApps -eq 0)
+    }
+    catch {
+        Write-Host "[ERROR] AppX workflow failed; AppX removal was not completed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log -msg "AppX workflow failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+
+$allPatterns = $capabilitiesToRemove + $windowsPackagesToRemove
 $maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum
 $statusColumn = $maxLength + 18
 
-# Remove AppX Packages
+# Remove AppX applications using an inventory-driven keep profile.
 if ($DoAppxRemove) {
-    Remove-Packages -Patterns $appxPatternsToRemove -SectionTitle "Removing provisioned Packages:" -PackageType "AppX" -MountPath $installMountDir -TotalCount $appxPatternsToRemove.Count -StatusColumn $statusColumn
+    Invoke-AppxRemovalWorkflow -MountPath $installMountDir | Out-Null
 } else {
-    Write-Log -msg "Skipped Package Removal"
+    Write-Log -msg "Skipped AppX removal"
 }
 
 # Remove Capabilities and Windows Packages

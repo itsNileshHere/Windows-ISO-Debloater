@@ -1,0 +1,14 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Recommended",
+  "Description": "Preserves the current default removal set of known optional AppX applications. Unknown applications are never removed by this profile.",
+  "Keep": [
+    "app-compat-enhancements",
+    "camera",
+    "photos",
+    "windows-alarms",
+    "windows-security",
+    "xbox-identity-provider"
+  ],
+  "RemoveAllKnown": false
+}

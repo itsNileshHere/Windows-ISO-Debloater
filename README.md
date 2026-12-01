@@ -23,7 +23,8 @@ The following mechanisms have been removed:
 
 ### Options that remain
 
-- **AppX packages and Windows capabilities/packages:** removal is enabled by default. Edit the pattern arrays in the script to keep or remove specific items.
+- **AppX applications:** removal is enabled by default. Choose a Recommended profile, an interactive keep list, or a reusable custom JSON profile. The workflow inventories the mounted image first, removes only catalogued optional apps excluded from the keep profile, and preserves unknown packages by default.
+- **Windows capabilities and packages:** removal remains enabled by default and still uses the separate pattern lists in the script. The new AppX catalog/profile workflow does not change this category yet.
 - **AI components:** optional on Windows 11 builds (22000 or later); disabled by default. When enabled, the script removes matching provisioned AppX packages and applies the related AI settings.
 - **Windows Setup hardware checks:** the optional `-TPMBypass yes` setting writes the five `LabConfig` values (TPM, Secure Boot, storage, CPU, and RAM checks) to the Windows Setup environment in `boot.wim` index 2. It does not fake hardware eligibility or suppress compatibility warnings. Installing on unsupported hardware remains unsupported and may affect compatibility, servicing, or updates.
 - **Device Encryption:** by default, the script writes `PreventDeviceEncryption=1` to prevent automatic Device Encryption on new installations. This does not decrypt or change already-encrypted drives.
@@ -71,10 +72,12 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
 -winEdition "Windows 11 Pro"      # Image name to process
 -outputISO "D:\ISO\output.iso"  # Destination ISO (required with -noPrompt)
 
-# Optional customization parameters (accept "yes" or "no")
+# Optional customization parameters
 -useDISM "yes"                    # Use native DISM.exe instead of PowerShell DISM cmdlets
                                   # Default: no; PowerShell cmdlets are tried first, with native DISM fallback
--AppxRemove "yes"                 # Remove selected provisioned Microsoft Store apps [Default: yes]
+-AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
+-AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
+-AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile (relative paths use the current directory)
 -CapabilitiesRemove "yes"         # Remove selected Windows capabilities/packages [Default: yes]
 -AIRemove "yes"                   # Remove optional AI components on Windows 11 [Default: no]
 -TPMBypass "yes"                  # Apply the optional LabConfig setup-check bypass [Default: no]
@@ -85,15 +88,24 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
 -useOscdimg "yes"                 # Use oscdimg.exe to create the ISO [Default: yes]
 ```
 
-When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
+When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default; AppX removal uses the Recommended profile. The Interactive AppX mode requires a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply `-AppxProfilePath`. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
 
 Examples:
 
 ```powershell
-# Interactive mode
+# Interactive mode with the AppX mode prompt
 .\isoDebloaterScript.ps1
 
-# Fully automated with defaults for optional settings
+# Use the recommended AppX keep profile
+.\isoDebloaterScript.ps1 -AppxMode Recommended
+
+# Interactively choose which discovered AppX applications to keep
+.\isoDebloaterScript.ps1 -AppxMode Interactive
+
+# Apply a saved custom AppX keep profile
+.\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\Profiles\AppX\MyProfile.json"
+
+# Fully automated with the recommended AppX profile and defaults for other optional settings
 .\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
@@ -119,15 +131,43 @@ Examples:
 
 A bare output filename is saved beside the script. A relative path containing a directory is resolved from the current working directory. An absolute path is used as supplied.
 
-## Customizing package removal
+## AppX profiles and package removal
 
-Edit the arrays in `isoDebloaterScript.ps1` to control what is removed:
+AppX removal is inventory-driven. After mounting the selected Windows image, the script queries its provisioned AppX packages and matches their `DisplayName` values against `Data/AppXCatalog.json`.
 
-- `$appxPatternsToRemove`: provisioned AppX packages.
+Choose an AppX mode when prompted:
+
+- **Recommended:** applies `Profiles/AppX/Recommended.json`. It preserves the previous default set of known optional-app removals, but does not remove packages that are not in the catalog.
+- **Interactive:** opens a checklist of applications actually found in the selected image. Checked applications are kept. Unchecking a known optional application schedules it for removal; unknown applications are kept unless explicitly unchecked. Protected catalog entries cannot be unchecked.
+- **CustomProfile:** loads a JSON keep profile. In interactive mode, the profile picker can be used; in automated mode, provide `-AppxProfilePath`.
+
+The interactive checklist can save the selection as a reusable JSON profile. Profiles use stable catalog IDs rather than package-version-specific `PackageName` values. `PackageName` remains an internal DISM identifier and is not used as the user-facing application name.
+
+Example custom profile:
+
+```json
+{
+  "SchemaVersion": 1,
+  "Name": "My workstation",
+  "Keep": [
+    "calculator",
+    "notepad",
+    "quick-assist",
+    "windows-web-experience"
+  ]
+}
+```
+
+A custom profile with an empty `Keep` array is rejected unless it explicitly contains `"RemoveAllKnown": true`. The interactive profile saver sets this flag when the user explicitly chooses to keep no known applications. Unknown applications are preserved by default; they can be explicitly selected for removal in the interactive checklist and are then recorded by their `DisplayName` identity. Inventory records missing either `DisplayName` or `PackageName` are preserved.
+
+The catalog currently contains 54 entries: the 48 AppX removal candidates from the previous default list plus six optional apps that were previously commented out and are kept by the Recommended profile. Windows Security is marked `Protected` and cannot be removed through this workflow. Entries marked `DefaultKeep` are preselected in the interactive checklist. AI-related AppX packages are shown as managed by the separate AI option and are not independently removable through the AppX checklist.
+
+Windows Capabilities and Windows Packages are intentionally separate for now. Their existing lists remain in `isoDebloaterScript.ps1`:
+
 - `$capabilitiesToRemove`: optional Windows capabilities.
 - `$windowsPackagesToRemove`: Windows packages.
 
-To preserve an item, comment out its matching pattern. Review package dependencies before removing Windows components.
+Those lists will be migrated to inventory-based profiles separately; the AppX changes do not alter their removal behavior.
 
 ## ISO creation
 

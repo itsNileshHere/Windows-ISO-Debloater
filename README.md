@@ -27,6 +27,9 @@ The following mechanisms have been removed:
 - **Windows capabilities and packages:** removal remains enabled by default and still uses the separate pattern lists in the script. The new AppX catalog/profile workflow does not change this category yet.
 - **AI components:** optional on Windows 11 builds (22000 or later); disabled by default. When enabled, the script removes matching provisioned AppX packages and applies the related AI settings.
 - **Windows Setup hardware checks:** the optional `-TPMBypass yes` setting writes the five `LabConfig` values (TPM, Secure Boot, storage, CPU, and RAM checks) to the Windows Setup environment in `boot.wim` index 2. It does not fake hardware eligibility or suppress compatibility warnings. Installing on unsupported hardware remains unsupported and may affect compatibility, servicing, or updates.
+- **Optimized image mounting:** enabled by default. The script mounts `install.wim` and `boot.wim` with the DISM `-Optimize` / `/Optimize` option to reduce initial mount time; the first access to some directories can take longer. Disable it with `-OptimizeMount no`.
+- **Automatic Windows Updates:** disabled by default through the `NoAutoUpdate=1` policy at `WindowsUpdate\AU`. This disables automatic updates; it does not stop the Windows Update service. Use `-DisableAutoUpdate no` to leave this policy unchanged.
+- **OOBE region:** optionally set Netherlands as the default country/region on the OOBE selection screen using `Oobe.xml` and GeoID `176`. This is off by default; the user can still select another region. It does not change Windows display language or keyboard layout. Enable it with `-NetherlandsRegion yes`.
 - **Device Encryption:** by default, the script writes `PreventDeviceEncryption=1` to prevent automatic Device Encryption on new installations. This does not decrypt or change already-encrypted drives.
 - **OneDrive:** OneDrive is **not uninstalled**. The script still removes its default-profile startup entry and applies policy values that disable file sync and block Known Folder Move opt-in. These OneDrive restrictions are currently applied unconditionally.
 - **Game capture:** GameDVR capture is disabled in the default user profile, and the `BcastDVRUserService` and `GameBarPresenceWriter` services are disabled. The Game Bar protocol/WinRT redirection described above has been removed; these separate GameDVR/Game Mode defaults remain.
@@ -75,6 +78,9 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
 # Optional customization parameters
 -useDISM "yes"                    # Use native DISM.exe instead of PowerShell DISM cmdlets
                                   # Default: no; PowerShell cmdlets are tried first, with native DISM fallback
+-OptimizeMount "yes"              # Use DISM -Optimize when mounting install.wim and boot.wim [Default: yes]
+-DisableAutoUpdate "yes"          # Set Windows Update policy NoAutoUpdate=1 [Default: yes]
+-NetherlandsRegion "yes"          # Set Netherlands (GeoID 176) as the OOBE default region [Default: no]
 -AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
 -AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
 -AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile (relative paths use the current directory)
@@ -106,6 +112,12 @@ Examples:
 .\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\Profiles\AppX\MyProfile.json"
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
+
+# Disable optimized image mounting and allow automatic Windows Updates
+.\isoDebloaterScript.ps1 -OptimizeMount no -DisableAutoUpdate no
+
+# Set Netherlands as the default OOBE region
+.\isoDebloaterScript.ps1 -NetherlandsRegion yes
 .\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
@@ -130,6 +142,8 @@ Examples:
 5. In interactive mode, choose the output location in the **Save As** dialog. In automated mode, provide `-outputISO`.
 
 A bare output filename is saved beside the script. A relative path containing a directory is resolved from the current working directory. An absolute path is used as supplied.
+
+The optimized mount option uses the DISM `-Optimize` PowerShell switch (or `/Optimize` with native DISM; there is no `-Optimized` cmdlet switch). It reduces initial mount time by deferring some work until directories are first accessed. The Windows Update option sets the documented machine policy `NoAutoUpdate=1`; manual update checks may still be initiated by an administrator. The Netherlands option writes an `Oobe.xml` file to `Windows\\System32\\Oobe\\Info` with `<location>176</location>`, which preselects the country/region but does not force the user to keep it.
 
 ## AppX profiles and package removal
 

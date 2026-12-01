@@ -874,7 +874,7 @@ $langCode = $WimDetails.Language; Write-Log -msg "Detected Language: $langCode"
 $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $buildNumber"
 
 Write-Host
-$DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
+$DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
@@ -1000,9 +1000,7 @@ function Remove-Packages {
                 continue
             }
 
-            # DisplayName is the matching and presentation value; PackageName
-            # remains the internal unique identity required by DISM removal.
-            $identity = if ($PackageType -eq 'AppX') { [string]$item.PackageName } else { $itemName }
+            $identity = $itemName
             if ([string]::IsNullOrWhiteSpace($identity)) {
                 continue
             }

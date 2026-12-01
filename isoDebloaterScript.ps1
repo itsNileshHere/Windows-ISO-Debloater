@@ -9,6 +9,7 @@ param(
     [string]$winEdition = "",
     [string]$outputISO = "",
     [ValidateSet("yes", "no")]$useDISM = "",
+    [ValidateSet("yes", "no")]$OptimizeMount = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
@@ -377,6 +378,43 @@ function Invoke-DismFailsafe {
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
+# Mount WIM/VHD images with the optional DISM Optimize flag.
+# PowerShell DISM uses -Optimize; native DISM uses /Optimize.
+function Mount-WindowsImageWithOption {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ImagePath,
+        [Parameter(Mandatory = $true)][uint32]$Index,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [bool]$Optimize = $true
+    )
+
+    $dismArguments = @(
+        "/Mount-Image",
+        "/ImageFile:$ImagePath",
+        "/Index:$Index",
+        "/MountDir:$Path"
+    )
+    if ($Optimize) {
+        $dismArguments += "/Optimize"
+    }
+
+    if ($Optimize) {
+        Invoke-DismFailsafe {
+            Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path -Optimize
+        } {
+            & dism.exe @dismArguments
+        }
+    }
+    else {
+        Invoke-DismFailsafe {
+            Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path
+        } {
+            & dism.exe @dismArguments
+        }
     }
 }
 
@@ -757,6 +795,10 @@ catch { Write-Log -msg "Dismount failed: $($_.Exception.Message)" }
 $installWimPath = Join-Path $destinationPath "sources\install.wim"
 $installEsdPath = Join-Path $destinationPath "sources\install.esd"
 
+# Choose whether to use DISM's optimized image-mount mode for install.wim and boot.wim.
+$DoOptimizeMount = Get-ParameterValue -ParameterValue $OptimizeMount -DefaultValue $true -Question "Use optimized image mounting?" -Description "Default: Yes. Faster initial mount; first file access may take longer."
+Write-Log -msg "Optimized DISM image mounting: $DoOptimizeMount"
+
 # Handling install.wim and install.esd
 if (-not (Test-Path $installWimPath)) {
     Write-Host "`ninstall.wim not found. Searching for install.esd..."
@@ -796,7 +838,7 @@ if (-not (Test-Path $installWimPath)) {
             # Remove the ESD file after conversion
             Remove-Item $installEsdPath -Force
             # Mount the converted WIM with SourceIndex 1
-            Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index 1 -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:1 /mountdir:$installMountDir}
+            Mount-WindowsImageWithOption -ImagePath $installWimPath -Index 1 -Path $installMountDir -Optimize $DoOptimizeMount
             $sourceIndex = 1  # After conversion, the new WIM will have only one image
         }
         catch {
@@ -843,7 +885,7 @@ else {
             Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
         }
 
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:$sourceIndex /mountdir:$installMountDir}
+        Mount-WindowsImageWithOption -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir -Optimize $DoOptimizeMount
     }
     catch {
         Write-Host "Failed to mount the image: $_" -ForegroundColor Red
@@ -2045,7 +2087,7 @@ if ($DoTPMBypass) {
 
     try {
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
         $bootImageMounted = $true
 
         $regOutput = & reg.exe load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1
@@ -2253,7 +2295,7 @@ if ($DoDriverIntegrate) {
         New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
 
         # Mount boot.wim, Add drivers, and unmount
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
+        Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
         Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
         Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
 

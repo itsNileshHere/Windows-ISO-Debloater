@@ -1430,6 +1430,13 @@ function Invoke-AppxRemovalWorkflow {
             if ($null -ne $profile.Remove) {
                 $removeIds = @($profile.Remove | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             }
+            # Reject misspelled IDs instead of silently turning them into a broader removal plan.
+            # Dynamic display:<name> IDs are allowed for unknown apps explicitly selected in the UI.
+            foreach ($id in @($keepIds) + @($removeIds)) {
+                if (-not $catalogById.ContainsKey([string]$id) -and [string]$id -notmatch '^display:.+') {
+                    throw "AppX profile contains unknown catalog ID '$id'. Check the ID against Data/AppXCatalog.json."
+                }
+            }
             $profileName = if ($profile.Name) { [string]$profile.Name } else { $mode }
 
             $keepLookupCheck = @{}

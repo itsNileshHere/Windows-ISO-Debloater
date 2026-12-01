@@ -16,6 +16,8 @@ param(
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
+    [ValidateSet("Recommended", "Interactive", "CustomProfile")]$CapabilitiesMode = "",
+    [string]$CapabilitiesProfilePath = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
     [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
@@ -37,9 +39,21 @@ if ($noPrompt) {
         Write-Error "-AppxProfilePath is required when -AppxMode CustomProfile is used with -noPrompt."
         Exit 1
     }
+    if ($CapabilitiesMode -eq "Interactive" -and $CapabilitiesRemove -ne "no") {
+        Write-Error "-CapabilitiesMode Interactive cannot be used with -noPrompt."
+        Exit 1
+    }
+    if ($CapabilitiesMode -eq "CustomProfile" -and $CapabilitiesRemove -ne "no" -and [string]::IsNullOrWhiteSpace($CapabilitiesProfilePath)) {
+        Write-Error "-CapabilitiesProfilePath is required when -CapabilitiesMode CustomProfile is used with -noPrompt."
+        Exit 1
+    }
 }
 if ($AppxProfilePath -and $AppxMode -and $AppxMode -ne "CustomProfile") {
     Write-Error "-AppxProfilePath can only be used with -AppxMode CustomProfile."
+    Exit 1
+}
+if ($CapabilitiesProfilePath -and $CapabilitiesMode -and $CapabilitiesMode -ne "CustomProfile") {
+    Write-Error "-CapabilitiesProfilePath can only be used with -CapabilitiesMode CustomProfile."
     Exit 1
 }
 
@@ -70,6 +84,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if ($AppxProfilePath -and -not [System.IO.Path]::IsPathRooted($AppxProfilePath)) {
         $AppxProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $AppxProfilePath))
     }
+    if ($CapabilitiesProfilePath -and -not [System.IO.Path]::IsPathRooted($CapabilitiesProfilePath)) {
+        $CapabilitiesProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $CapabilitiesProfilePath))
+    }
 
     $params = @()
     $PSBoundParameters.GetEnumerator() | ForEach-Object {
@@ -79,6 +96,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             if ($_.Key -eq 'isoPath' -and $isoPath) { $params += "-$($_.Key)", "`"$isoPath`"" }
             elseif ($_.Key -eq 'outputISO' -and $outputISO) { $params += "-$($_.Key)", "`"$outputISO`"" }
             elseif ($_.Key -eq 'AppxProfilePath' -and $AppxProfilePath) { $params += "-$($_.Key)", "`"$AppxProfilePath`"" }
+            elseif ($_.Key -eq 'CapabilitiesProfilePath' -and $CapabilitiesProfilePath) { $params += "-$($_.Key)", "`"$CapabilitiesProfilePath`"" }
             else { $params += "-$($_.Key)", "`"$($_.Value)`"" }
         }
     }
@@ -105,7 +123,7 @@ Write-Host "`n*Important Notes: " -ForegroundColor Yellow
 Write-Host "  1. Some prompts will appear during the process."
 Write-Host "  2. Administrative privileges are required to run this script."
 Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. AppX applications can be managed with a Recommended profile, an interactive keep list, or a custom profile."
+Write-Host "  4. AppX applications and Windows capabilities support Recommended, Interactive, and CustomProfile keep lists."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
@@ -921,7 +939,7 @@ Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
 $DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
-$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
+$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove optional Windows capabilities and packages?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
     $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
@@ -933,23 +951,7 @@ $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -Defaul
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
-# Windows capabilities removal rules (kept separate from AppX profiles).
-$capabilitiesToRemove = @(
-    "App.StepsRecorder*",
-    "Browser.InternetExplorer*",
-    "Internet-Explorer*",
-    "Language.Handwriting~~~$langCode*",
-    "Language.OCR~~~$langCode*",
-    "Language.Speech~~~$langCode*",
-    "Language.TextToSpeech~~~$langCode*",
-    "MathRecognizer*",
-    "Media.WindowsMediaPlayer*",
-    "Microsoft.Windows.PowerShell.ISE*",
-    "Microsoft.Windows.WordPad*"
-
-    # Optional capability (disabled by default; uncomment to include).
-    # "Hello.Face*" # Removing may break Windows Hello
-)
+# Windows capabilities are handled by the inventory/catalog/profile workflow below.
 
 # Windows packages to remove (case-insensitive alphabetical order).
 $windowsPackagesToRemove = @(
@@ -1649,7 +1651,546 @@ function Invoke-AppxRemovalWorkflow {
 }
 
 
-$allPatterns = $capabilitiesToRemove + $windowsPackagesToRemove
+# Resolve capability catalog/profile data. Repository checkouts use local files;
+# standalone script launches cache the data for this run from the feature branch.
+function Resolve-CapabilityDataFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RelativePath)
+
+    $localPath = Join-Path -Path $scriptDirectory -ChildPath $RelativePath
+    if (Test-Path -LiteralPath $localPath -PathType Leaf) {
+        return (Get-Item -LiteralPath $localPath).FullName
+    }
+
+    $cacheRoot = Join-Path -Path (Join-Path -Path $script:WIDRoot -ChildPath "CapabilityData") -ChildPath $runId
+    $cachePath = Join-Path -Path $cacheRoot -ChildPath $RelativePath
+    $cacheDirectory = Split-Path -Path $cachePath -Parent
+    New-Item -ItemType Directory -Path $cacheDirectory -Force -ErrorAction Stop | Out-Null
+    $relativeUrlPath = $RelativePath -replace "\\", "/"
+
+    foreach ($ref in @("main", "feature/capability-keep-profile")) {
+        $url = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/$ref/$relativeUrlPath"
+        $downloadPath = "$cachePath.download"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $downloadPath -UseBasicParsing -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) {
+                throw "Download completed without creating the expected file."
+            }
+            Move-Item -LiteralPath $downloadPath -Destination $cachePath -Force -ErrorAction Stop
+            Write-Log -msg "Downloaded capability data file '$RelativePath' from repository ref '$ref'."
+            return $cachePath
+        }
+        catch {
+            Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
+            Write-Log -msg "Unable to download capability data file '$RelativePath' from '$ref': $($_.Exception.Message)"
+        }
+    }
+
+    throw "Capability data file '$RelativePath' was not found locally and could not be downloaded."
+}
+
+function Resolve-CapabilitiesMode {
+    [CmdletBinding()]
+    param([string]$RequestedMode, [string]$ProfilePath)
+
+    if ($RequestedMode) { return $RequestedMode }
+    if ($ProfilePath) { return "CustomProfile" }
+    if ($noPrompt) { return "Recommended" }
+
+    Write-Host ([Environment]::NewLine + "Windows capability selection mode:") -ForegroundColor Cyan
+    Write-Host "  [1] Recommended profile (remove known optional capabilities; keep unknown capabilities)"
+    Write-Host "  [2] Interactive selection (choose what to keep)"
+    Write-Host "  [3] Custom profile (load a JSON keep profile)"
+    do {
+        $choice = Read-Host "Select mode [1]"
+        if ([string]::IsNullOrWhiteSpace($choice) -or $choice -eq "1") { return "Recommended" }
+        if ($choice -eq "2") { return "Interactive" }
+        if ($choice -eq "3") { return "CustomProfile" }
+        Write-Warning "Enter 1, 2, or 3."
+    } while ($true)
+}
+
+function Select-CapabilitiesProfileFile {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.InitialDirectory = $scriptDirectory
+    $dialog.Filter = "Capability profiles (*.json)|*.json|All files (*.*)|*.*"
+    $dialog.Title = "Select Windows capability keep profile"
+    $dialog.CheckFileExists = $true
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dialog.FileName }
+        return $null
+    }
+    finally { $dialog.Dispose() }
+}
+
+function Show-CapabilitiesSelectionDialog {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object[]]$Items)
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Windows ISO Debloater - Capability selection"
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.Size = New-Object System.Drawing.Size(900, 650)
+    $form.MinimumSize = New-Object System.Drawing.Size(760, 500)
+    $form.ShowInTaskbar = $true
+
+    $description = New-Object System.Windows.Forms.Label
+    $description.Location = New-Object System.Drawing.Point(12, 12)
+    $description.Size = New-Object System.Drawing.Size(850, 42)
+    $description.Text = "Checked capabilities will be kept. Unchecked catalogued optional capabilities will be removed. Unknown capabilities are kept by default; unchecking one is an explicit removal choice."
+    $form.Controls.Add($description)
+
+    $list = New-Object System.Windows.Forms.CheckedListBox
+    $list.Location = New-Object System.Drawing.Point(12, 60)
+    $list.Size = New-Object System.Drawing.Size(860, 475)
+    $list.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $list.CheckOnClick = $true
+    $list.IntegralHeight = $false
+    $list.Tag = $Items
+
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $item = $Items[$i]
+        $kind = if ($item.Protected) { "PROTECTED" } elseif (-not $item.IsKnown) { "UNKNOWN" } else { $item.Category }
+        $displayText = if ($item.Name -eq $item.DisplayName) { "{0}  |  {1}" -f $item.Name, $kind } else { "{0}  |  {1}  |  {2}" -f $item.Name, $kind, $item.DisplayName }
+        [void]$list.Items.Add($displayText)
+        $defaultChecked = [bool]($item.Protected -or $item.DefaultKeep -or -not $item.IsKnown)
+        $list.SetItemChecked($i, $defaultChecked)
+    }
+
+    $list.add_ItemCheck({
+        param($sender, $eventArgs)
+        $entry = $sender.Tag[$eventArgs.Index]
+        if ($entry.Protected -and $eventArgs.NewValue -eq [System.Windows.Forms.CheckState]::Unchecked) {
+            $eventArgs.NewValue = [System.Windows.Forms.CheckState]::Checked
+        }
+    })
+    $form.Controls.Add($list)
+
+    $keepAll = New-Object System.Windows.Forms.Button
+    $keepAll.Text = "Keep all"
+    $keepAll.Location = New-Object System.Drawing.Point(12, 545)
+    $keepAll.Size = New-Object System.Drawing.Size(100, 30)
+    $keepAll.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $keepAll.Tag = $list
+    $keepAll.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        for ($index = 0; $index -lt $targetList.Items.Count; $index++) { $targetList.SetItemChecked($index, $true) }
+    })
+    $form.Controls.Add($keepAll)
+
+    $recommended = New-Object System.Windows.Forms.Button
+    $recommended.Text = "Recommended"
+    $recommended.Location = New-Object System.Drawing.Point(120, 545)
+    $recommended.Size = New-Object System.Drawing.Size(115, 30)
+    $recommended.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $recommended.Tag = $list
+    $recommended.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
+        for ($index = 0; $index -lt $entries.Count; $index++) {
+            $entry = $entries[$index]
+            $keep = [bool]($entry.Protected -or $entry.DefaultKeep -or -not $entry.IsKnown)
+            $targetList.SetItemChecked($index, $keep)
+        }
+    })
+    $form.Controls.Add($recommended)
+
+    $clear = New-Object System.Windows.Forms.Button
+    $clear.Text = "Clear optional"
+    $clear.Location = New-Object System.Drawing.Point(243, 545)
+    $clear.Size = New-Object System.Drawing.Size(110, 30)
+    $clear.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $clear.Tag = $list
+    $clear.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
+        for ($index = 0; $index -lt $entries.Count; $index++) {
+            if ($entries[$index].IsKnown -and -not $entries[$index].Protected) {
+                $targetList.SetItemChecked($index, $false)
+            }
+        }
+    })
+    $form.Controls.Add($clear)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = "OK"
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $ok.Location = New-Object System.Drawing.Point(690, 545)
+    $ok.Size = New-Object System.Drawing.Size(85, 30)
+    $ok.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($ok)
+
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = "Cancel"
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $cancel.Location = New-Object System.Drawing.Point(787, 545)
+    $cancel.Size = New-Object System.Drawing.Size(85, 30)
+    $cancel.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($cancel)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+
+    try {
+        if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+
+        $keepIds = @()
+        $removeIds = @()
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            if ($list.GetItemChecked($i)) { $keepIds += [string]$Items[$i].Id }
+            elseif (-not $Items[$i].Protected) { $removeIds += [string]$Items[$i].Id }
+        }
+
+        $savedProfilePath = $null
+        $saveChoice = [System.Windows.Forms.MessageBox]::Show(
+            $form,
+            "Save this selection as a reusable Windows capability profile?",
+            "Save capability profile",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+        if ($saveChoice -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
+            $saveDialog.InitialDirectory = $scriptDirectory
+            $saveDialog.Filter = "Capability profiles (*.json)|*.json"
+            $saveDialog.Title = "Save capability keep profile"
+            $saveDialog.FileName = "Capabilities-Custom.json"
+            $saveDialog.DefaultExt = "json"
+            $saveDialog.AddExtension = $true
+            $saveDialog.OverwritePrompt = $true
+            try {
+                if ($saveDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                    $savedProfilePath = $saveDialog.FileName
+                    $knownIds = @($Items | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id })
+                    $keptKnownIds = @($keepIds | Where-Object { $knownIds -contains $_ })
+                    $removeAllKnown = ($knownIds.Count -gt 0 -and $keptKnownIds.Count -eq 0)
+
+                    [PSCustomObject]@{
+                        SchemaVersion = 1
+                        Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
+                        Keep = @($keepIds | Sort-Object)
+                        Remove = @($removeIds | Sort-Object)
+                        RemoveAllKnown = $removeAllKnown
+                    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
+                }
+            }
+            finally { $saveDialog.Dispose() }
+        }
+
+        return [PSCustomObject]@{
+            Keep = @($keepIds)
+            Remove = @($removeIds)
+            SavedProfilePath = $savedProfilePath
+        }
+    }
+    finally { $form.Dispose() }
+}
+
+function Invoke-CapabilityRemovalWorkflow {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$MountPath, [string]$Language)
+
+    try {
+        Write-Host ([Environment]::NewLine + "[INFO] Inventorying installed Windows capabilities...") -ForegroundColor Cyan
+        Write-Log -msg "Inventorying Windows capabilities"
+
+        $allCapabilities = @(Get-WindowsCapability -Path $MountPath -ErrorAction Stop)
+        $inventory = @($allCapabilities | Where-Object { [string]$_.State -eq "Installed" })
+        $notInstalledCount = $allCapabilities.Count - $inventory.Count
+        Write-Log -msg "Windows capability inventory contains $($allCapabilities.Count) records; $($inventory.Count) installed; $notInstalledCount not installed."
+
+        if ($inventory.Count -eq 0) {
+            Write-Host "  No installed Windows capabilities were found." -ForegroundColor Yellow
+            Write-Log -msg "No installed capabilities found; capability removal skipped."
+            return $true
+        }
+
+        $catalogPath = Resolve-CapabilityDataFile -RelativePath "Data/CapabilityCatalog.json"
+        $catalogDocument = Get-Content -LiteralPath $catalogPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($catalogDocument.SchemaVersion -ne 1 -or $null -eq $catalogDocument.Capabilities) {
+            throw "Unsupported or invalid capability catalog schema in '$catalogPath'."
+        }
+
+        $catalogById = @{}
+        foreach ($catalogItem in @($catalogDocument.Capabilities)) {
+            if ([string]::IsNullOrWhiteSpace([string]$catalogItem.Id) -or
+                [string]::IsNullOrWhiteSpace([string]$catalogItem.Name) -or
+                $null -eq $catalogItem.NamePatterns -or @($catalogItem.NamePatterns).Count -eq 0) {
+                throw "Capability catalog contains an entry without Id, Name, or NamePatterns."
+            }
+
+            $id = [string]$catalogItem.Id
+            if ($catalogById.ContainsKey($id)) { throw "Duplicate capability catalog Id '$id'." }
+            $catalogById[$id] = $catalogItem
+        }
+
+        $groups = @{}
+        $invalidRecords = 0
+        $ambiguousRecords = 0
+        foreach ($capability in $inventory) {
+            $capabilityName = [string]$capability.Name
+            if ([string]::IsNullOrWhiteSpace($capabilityName)) {
+                $invalidRecords++
+                Write-Log -msg "Preserving an installed capability record with a missing Name."
+                continue
+            }
+
+            $matchedCatalog = @()
+            foreach ($catalogItem in @($catalogDocument.Capabilities)) {
+                $matched = $false
+                foreach ($patternTemplate in @($catalogItem.NamePatterns)) {
+                    $pattern = ([string]$patternTemplate).Replace("{Language}", [string]$Language)
+                    if ($capabilityName -like $pattern) {
+                        $matched = $true
+                        break
+                    }
+                }
+                if ($matched) { $matchedCatalog += $catalogItem }
+            }
+
+            if ($matchedCatalog.Count -gt 1) {
+                $ambiguousRecords++
+                Write-Log -msg "Capability '$capabilityName' matched multiple catalog entries; preserving it as unknown."
+                $catalogItem = $null
+            }
+            elseif ($matchedCatalog.Count -eq 1) {
+                $catalogItem = $matchedCatalog[0]
+            }
+            else {
+                $catalogItem = $null
+            }
+
+            if ($catalogItem) {
+                $logicalId = [string]$catalogItem.Id
+                $friendlyName = [string]$catalogItem.Name
+                $category = [string]$catalogItem.Category
+                $isKnown = $true
+                $defaultKeep = [bool]$catalogItem.DefaultKeep
+                $protected = [bool]$catalogItem.Protected
+            }
+            else {
+                $logicalId = "capability:$capabilityName"
+                $actualDisplayName = [string]$capability.DisplayName
+                if ([string]::IsNullOrWhiteSpace($actualDisplayName)) { $actualDisplayName = $capabilityName }
+                $friendlyName = $actualDisplayName
+                $category = "Unknown"
+                $isKnown = $false
+                $defaultKeep = $true
+                $protected = $false
+            }
+
+            if (-not $groups.ContainsKey($logicalId)) {
+                $groups[$logicalId] = [PSCustomObject]@{
+                    Id = $logicalId
+                    Name = $friendlyName
+                    DisplayName = $capabilityName
+                    Category = if ($category) { $category } else { "Other" }
+                    IsKnown = $isKnown
+                    DefaultKeep = $defaultKeep
+                    Protected = $protected
+                    CapabilityNames = @()
+                }
+            }
+
+            if ($groups[$logicalId].CapabilityNames -notcontains $capabilityName) {
+                $groups[$logicalId].CapabilityNames += $capabilityName
+            }
+        }
+
+        if ($groups.Count -eq 0) {
+            Write-Host "  No installed capability records with usable identifiers were found; nothing will be removed." -ForegroundColor Yellow
+            Write-Log -msg "No installed capabilities with usable Name values; capability removal skipped."
+            return $true
+        }
+
+        $mode = Resolve-CapabilitiesMode -RequestedMode $CapabilitiesMode -ProfilePath $CapabilitiesProfilePath
+        $profileName = $mode
+        $keepIds = @()
+        $removeIds = @()
+
+        if ($mode -eq "Interactive") {
+            $selectionItems = @($groups.Values | Sort-Object Category, Name)
+            $selection = Show-CapabilitiesSelectionDialog -Items $selectionItems
+            if ($null -eq $selection) {
+                Write-Host "  Capability selection cancelled; no capabilities were removed." -ForegroundColor Yellow
+                Write-Log -msg "Interactive capability selection cancelled."
+                return $false
+            }
+            $keepIds = @($selection.Keep)
+            $removeIds = @($selection.Remove)
+            if ($selection.SavedProfilePath) {
+                Write-Host "  Saved capability profile: $($selection.SavedProfilePath)" -ForegroundColor Green
+                Write-Log -msg "Saved capability profile: $($selection.SavedProfilePath)"
+            }
+            $profileName = "Interactive selection"
+        }
+        else {
+            if ($mode -eq "Recommended") {
+                $profilePath = Resolve-CapabilityDataFile -RelativePath "Profiles/Capabilities/Recommended.json"
+            }
+            elseif ($mode -eq "CustomProfile") {
+                $profilePath = $CapabilitiesProfilePath
+                if (-not $profilePath) { $profilePath = Select-CapabilitiesProfileFile }
+                if (-not $profilePath) {
+                    Write-Host "  No capability profile selected; no capabilities were removed." -ForegroundColor Yellow
+                    Write-Log -msg "Custom capability profile selection cancelled."
+                    return $false
+                }
+                if (-not [System.IO.Path]::IsPathRooted($profilePath)) {
+                    $profilePath = Join-Path -Path (Get-Location).Path -ChildPath $profilePath
+                }
+                $profilePath = (Resolve-Path -LiteralPath $profilePath -ErrorAction Stop).Path
+            }
+            else { throw "Unsupported capabilities mode '$mode'." }
+
+            $profile = Get-Content -LiteralPath $profilePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($profile.SchemaVersion -ne 1 -or $null -eq $profile.PSObject.Properties["Keep"]) {
+                throw "Capability profile '$profilePath' must use SchemaVersion 1 and contain a Keep array."
+            }
+
+            $keepIds = @($profile.Keep | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $availableCatalogIds = @($groups.Values | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id } | Sort-Object -Unique)
+            $availableCatalogKeepIds = @($keepIds | Where-Object { $availableCatalogIds -contains $_ })
+            if ($mode -eq "CustomProfile" -and $availableCatalogIds.Count -gt 0 -and $availableCatalogKeepIds.Count -eq 0 -and -not [bool]$profile.RemoveAllKnown) {
+                throw "Capability profile keeps no catalogued capability present in this image. Add RemoveAllKnown=true to explicitly allow removing every known optional capability."
+            }
+
+            if ($null -ne $profile.Remove) {
+                $removeIds = @($profile.Remove | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            }
+
+            foreach ($id in @($keepIds) + @($removeIds)) {
+                if (-not $catalogById.ContainsKey([string]$id) -and [string]$id -notmatch '^capability:.+') {
+                    throw "Capability profile contains unknown catalog ID '$id'. Check the ID against Data/CapabilityCatalog.json."
+                }
+            }
+
+            $profileName = if ($profile.Name) { [string]$profile.Name } else { $mode }
+            $keepLookupCheck = @{}
+            foreach ($id in $keepIds) { $keepLookupCheck[[string]$id] = $true }
+            foreach ($id in $removeIds) {
+                if ($keepLookupCheck.ContainsKey([string]$id)) {
+                    throw "Capability profile lists '$id' in both Keep and Remove."
+                }
+            }
+        }
+
+        $keepLookup = @{}
+        foreach ($id in $keepIds) { $keepLookup[[string]$id] = $true }
+        $removeLookup = @{}
+        foreach ($id in $removeIds) { $removeLookup[[string]$id] = $true }
+
+        $removalPlan = @()
+        $keptCount = 0
+        $unknownCount = 0
+        foreach ($group in $groups.Values) {
+            if (-not $group.IsKnown) { $unknownCount++ }
+
+            if ($group.Protected) {
+                $shouldRemove = $false
+                if ($removeLookup.ContainsKey([string]$group.Id)) {
+                    Write-Log -msg "Ignoring removal request for protected capability '$($group.Name)'."
+                }
+            }
+            elseif ($group.IsKnown) {
+                $shouldRemove = -not $keepLookup.ContainsKey([string]$group.Id)
+            }
+            else {
+                $shouldRemove = $removeLookup.ContainsKey([string]$group.Id)
+            }
+
+            if ($shouldRemove) { $removalPlan += $group } else { $keptCount++ }
+        }
+
+        $capabilityInstancesToRemove = 0
+        foreach ($group in $removalPlan) { $capabilityInstancesToRemove += $group.CapabilityNames.Count }
+
+        Write-Host ([Environment]::NewLine + "[INFO] Windows capability profile: $profileName") -ForegroundColor Cyan
+        Write-Host "  Inventory: $($allCapabilities.Count) capability records; $($inventory.Count) installed; $($groups.Count) logical capabilities; $unknownCount unknown; $invalidRecords invalid; $ambiguousRecords ambiguous (preserved)." -ForegroundColor DarkGray
+        Write-Host "  Plan: keep $keptCount capabilities; remove $($removalPlan.Count) capabilities ($capabilityInstancesToRemove installed records)." -ForegroundColor DarkGray
+        Write-Log -msg "Capability profile '$profileName': $($groups.Count) logical capabilities; $keptCount kept; $($removalPlan.Count) selected for removal; $unknownCount unknown; $invalidRecords invalid; $ambiguousRecords ambiguous."
+
+        if ($removalPlan.Count -eq 0) {
+            Write-Host "  No Windows capabilities are selected for removal." -ForegroundColor Green
+            Write-Log -msg "Capability removal plan is empty."
+            return $true
+        }
+
+        Write-Host ([Environment]::NewLine + "  Capability removal preview:") -ForegroundColor Yellow
+        foreach ($group in @($removalPlan | Sort-Object Category, Name)) {
+            Write-Host ("    - {0} ({1} installed capability records)" -f $group.Name, $group.CapabilityNames.Count)
+        }
+
+        if (-not $noPrompt) {
+            $confirm = Get-Confirmation -Question "Apply this Windows capability removal plan?" -DefaultValue $true -Description "$($removalPlan.Count) capabilities will be removed"
+            if (-not $confirm) {
+                Write-Host "  Capability removal skipped by user." -ForegroundColor Yellow
+                Write-Log -msg "Capability removal plan declined by user."
+                return $false
+            }
+        }
+
+        $removedCapabilities = 0
+        $failedCapabilities = 0
+        $removedRecords = 0
+        $failedRecords = 0
+        $orderedPlan = @($removalPlan | Sort-Object Category, Name)
+        for ($index = 0; $index -lt $orderedPlan.Count; $index++) {
+            $group = $orderedPlan[$index]
+            $counter = "[{0}/{1}]" -f ($index + 1), $orderedPlan.Count
+            Write-Host ("  {0} {1}" -f $counter, $group.Name) -NoNewline
+
+            $groupFailures = 0
+            foreach ($capabilityName in $group.CapabilityNames) {
+                try {
+                    Invoke-DismFailsafe {
+                        Remove-WindowsCapability -Path $MountPath -Name $capabilityName -ErrorAction Stop
+                    } {
+                        dism.exe /image:$MountPath /Remove-Capability /CapabilityName:$capabilityName
+                    }
+                    $removedRecords++
+                    Write-Log -msg "Removed capability '$($group.Name)' (internal capability identifier '$capabilityName')."
+                }
+                catch {
+                    $groupFailures++
+                    $failedRecords++
+                    Write-Log -msg "Failed to remove capability '$($group.Name)' (internal capability identifier '$capabilityName'): $($_.Exception.Message)"
+                }
+            }
+
+            if ($groupFailures -eq 0) {
+                $removedCapabilities++
+                Write-Host " [REMOVED]" -ForegroundColor Green
+            }
+            elseif ($groupFailures -lt $group.CapabilityNames.Count) {
+                $failedCapabilities++
+                Write-Host " [PARTIAL]" -ForegroundColor Yellow
+            }
+            else {
+                $failedCapabilities++
+                Write-Host " [FAILED]" -ForegroundColor Red
+            }
+        }
+
+        Write-Host ([Environment]::NewLine + ("[INFO] Capability result: {0} capabilities removed/partially removed; {1} failed; {2} records removed; {3} records failed." -f $removedCapabilities, $failedCapabilities, $removedRecords, $failedRecords)) -ForegroundColor Cyan
+        Write-Log -msg "Capability removal summary: $removedCapabilities groups fully removed; $failedCapabilities groups had failures; $removedRecords records removed; $failedRecords records failed."
+        return ($failedCapabilities -eq 0)
+    }
+    catch {
+        Write-Host "[ERROR] Capability workflow failed; capability removal was not completed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log -msg "Capability workflow failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+
+$allPatterns = $windowsPackagesToRemove
 $maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum
 $statusColumn = $maxLength + 18
 
@@ -1660,13 +2201,13 @@ if ($DoAppxRemove) {
     Write-Log -msg "Skipped AppX removal"
 }
 
-# Remove Capabilities and Windows Packages
+# Remove Windows capabilities using an inventory-driven keep profile, then process
+# the separate low-level Windows package list using its existing pattern workflow.
 if ($DoCapabilitiesRemove) {
-    $capabilitiesAndPackagesTotal = $capabilitiesToRemove.Count + $windowsPackagesToRemove.Count
-    Remove-Packages -Patterns $capabilitiesToRemove -SectionTitle "Removing Unnecessary Windows Features:" -PackageType "Capability" -MountPath $installMountDir -TotalCount $capabilitiesAndPackagesTotal -StatusColumn $statusColumn
-    Remove-Packages -Patterns $windowsPackagesToRemove -SectionTitle "" -PackageType "WindowsPackage" -MountPath $installMountDir -StartIndex ($capabilitiesToRemove.Count + 1) -TotalCount $capabilitiesAndPackagesTotal -StatusColumn $statusColumn
+    Invoke-CapabilityRemovalWorkflow -MountPath $installMountDir -Language $langCode | Out-Null
+    Remove-Packages -Patterns $windowsPackagesToRemove -SectionTitle "Removing selected Windows packages:" -PackageType "WindowsPackage" -MountPath $installMountDir -StartIndex 1 -TotalCount $windowsPackagesToRemove.Count -StatusColumn $statusColumn
 } else {
-    Write-Log -msg "Skipped Features Removal"
+    Write-Log -msg "Skipped Windows capabilities and package removal"
 }
 
 

@@ -1167,7 +1167,7 @@ function Show-AppxSelectionDialog {
     for ($i = 0; $i -lt $Items.Count; $i++) {
         $item = $Items[$i]
         $kind = if ($item.ManagedByAI) { "AI option" } elseif ($item.Protected) { "PROTECTED" } elseif (-not $item.IsKnown) { "UNKNOWN" } else { $item.Category }
-        $displayText = "{0}  |  {1}  |  {2}" -f $item.Name, $kind, $item.DisplayName
+        $displayText = if ($item.Name -eq $item.DisplayName) { "{0}  |  {1}" -f $item.Name, $kind } else { "{0}  |  {1}  |  {2}" -f $item.Name, $kind, $item.DisplayName }
         [void]$list.Items.Add($displayText)
         $defaultChecked = [bool]($item.Protected -or $item.DefaultKeep -or -not $item.IsKnown)
         $list.SetItemChecked($i, $defaultChecked)

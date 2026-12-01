@@ -88,7 +88,7 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
 -useOscdimg "yes"                 # Use oscdimg.exe to create the ISO [Default: yes]
 ```
 
-When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
+When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default; AppX removal uses the Recommended profile. The Interactive AppX mode requires a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply `-AppxProfilePath`. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
 
 Examples:
 
@@ -109,7 +109,7 @@ Examples:
 .\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
-.\isoDebloaterScript.ps1 -isoPath "C:\ISO\\Windows.iso" -TPMBypass yes
+.\isoDebloaterScript.ps1 -isoPath "C:\ISO\Windows.iso" -TPMBypass yes
 
 # Allow Windows to use its default automatic Device Encryption behavior
 .\isoDebloaterScript.ps1 -DisableDeviceEncryption no
@@ -160,7 +160,7 @@ Example custom profile:
 
 A custom profile with an empty `Keep` array is rejected unless it explicitly contains `"RemoveAllKnown": true`. The interactive profile saver sets this flag when the user explicitly chooses to keep no known applications. Unknown applications are preserved by default; they can be explicitly selected for removal in the interactive checklist and are then recorded by their `DisplayName` identity. Inventory records missing either `DisplayName` or `PackageName` are preserved.
 
-The catalog currently covers the 48 AppX removal candidates from the previous default list. Review `Data/AppXCatalog.json` before changing the Recommended profile: entries marked `Protected` are never removed, and `DefaultKeep` controls their initial interactive state.
+The catalog currently contains 54 entries: the 48 AppX removal candidates from the previous default list plus six optional apps that were previously commented out and are kept by the Recommended profile. Windows Security is marked `Protected` and cannot be removed through this workflow. Entries marked `DefaultKeep` are preselected in the interactive checklist. AI-related AppX packages are shown as managed by the separate AI option and are not independently removable through the AppX checklist.
 
 Windows Capabilities and Windows Packages are intentionally separate for now. Their existing lists remain in `isoDebloaterScript.ps1`:
 

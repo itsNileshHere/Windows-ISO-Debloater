@@ -11,6 +11,7 @@ param(
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$OptimizeMount = "",
     [ValidateSet("yes", "no")]$DisableAutoUpdate = "",
+    [ValidateSet("yes", "no")]$NetherlandsRegion = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
@@ -919,6 +920,7 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
+$DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove unnecessary features?" -Description "Removes the selected optional Windows features"
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
@@ -2065,6 +2067,39 @@ if (Test-Path -Path $autounattendXmlPath) {
     Write-Log -msg "Warning: Autounattend.xml not found at $autounattendXmlPath"
 }
 Write-Host "[DONE]" -ForegroundColor Green
+
+# Optionally set the default country/region on the Windows OOBE region-selection page.
+# Oobe.xml expects a decimal GeoID; the Netherlands is GeoID 176 (0xB0).
+if ($DoNetherlandsRegion) {
+    Write-Host -NoNewline ("  Setting Netherlands as the default OOBE region".PadRight($statusColumn))
+    Write-Log -msg "Setting Netherlands as the default OOBE region (GeoID 176)"
+
+    $oobeInfoDirectory = Join-Path $installMountDir "Windows\System32\Oobe\Info"
+    $oobeXmlPath = Join-Path $oobeInfoDirectory "Oobe.xml"
+    try {
+        New-Item -ItemType Directory -Path $oobeInfoDirectory -Force -ErrorAction Stop | Out-Null
+        $oobeXml = @'
+<?xml version="1.0" encoding="utf-8"?>
+<FirstExperience>
+    <oobe>
+        <defaults>
+            <location>176</location>
+        </defaults>
+    </oobe>
+</FirstExperience>
+'@
+        Set-Content -LiteralPath $oobeXmlPath -Value $oobeXml -Encoding UTF8 -ErrorAction Stop
+        Write-Log -msg "Created Oobe.xml with Netherlands default location at '$oobeXmlPath'."
+        Write-Host "[DONE]" -ForegroundColor Green
+    }
+    catch {
+        Write-Log -msg "Failed to create Netherlands Oobe.xml: $($_.Exception.Message)"
+        throw
+    }
+}
+else {
+    Write-Log -msg "Default OOBE region was not changed"
+}
 
 # Hide the Windows Chat taskbar icon
 Write-Log -msg "Hiding the Windows Chat taskbar icon"

@@ -72,12 +72,12 @@ Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](htt
 -winEdition "Windows 11 Pro"      # Image name to process
 -outputISO "D:\ISO\output.iso"  # Destination ISO (required with -noPrompt)
 
-# Optional customization parameters (accept "yes" or "no")
+# Optional customization parameters
 -useDISM "yes"                    # Use native DISM.exe instead of PowerShell DISM cmdlets
                                   # Default: no; PowerShell cmdlets are tried first, with native DISM fallback
 -AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
 -AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
--AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile
+-AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile (relative paths use the current directory)
 -CapabilitiesRemove "yes"         # Remove selected Windows capabilities/packages [Default: yes]
 -AIRemove "yes"                   # Remove optional AI components on Windows 11 [Default: no]
 -TPMBypass "yes"                  # Apply the optional LabConfig setup-check bypass [Default: no]
@@ -106,7 +106,7 @@ Examples:
 .\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\Profiles\AppX\MyProfile.json"
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
-.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\\Windows-custom.iso"
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
 .\isoDebloaterScript.ps1 -isoPath "C:\ISO\\Windows.iso" -TPMBypass yes
@@ -158,7 +158,7 @@ Example custom profile:
 }
 ```
 
-A custom profile with an empty `Keep` array is rejected unless it explicitly contains `"RemoveAllKnown": true`. Unknown applications are preserved by default; they can be explicitly selected for removal in the interactive checklist and are then recorded by their `DisplayName` identity. Inventory records missing either `DisplayName` or `PackageName` are preserved.
+A custom profile with an empty `Keep` array is rejected unless it explicitly contains `"RemoveAllKnown": true`. The interactive profile saver sets this flag when the user explicitly chooses to keep no known applications. Unknown applications are preserved by default; they can be explicitly selected for removal in the interactive checklist and are then recorded by their `DisplayName` identity. Inventory records missing either `DisplayName` or `PackageName` are preserved.
 
 The catalog currently covers the 48 AppX removal candidates from the previous default list. Review `Data/AppXCatalog.json` before changing the Recommended profile: entries marked `Protected` are never removed, and `DefaultKeep` controls their initial interactive state.
 

@@ -1187,8 +1187,10 @@ function Show-AppxSelectionDialog {
     $keepAll.Location = New-Object System.Drawing.Point(12, 545)
     $keepAll.Size = New-Object System.Drawing.Size(100, 30)
     $keepAll.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $keepAll.Tag = $list
     $keepAll.Add_Click({
-        for ($index = 0; $index -lt $list.Items.Count; $index++) { $list.SetItemChecked($index, $true) }
+        $targetList = $sender.Tag
+        for ($index = 0; $index -lt $targetList.Items.Count; $index++) { $targetList.SetItemChecked($index, $true) }
     })
     $form.Controls.Add($keepAll)
 
@@ -1197,12 +1199,14 @@ function Show-AppxSelectionDialog {
     $recommended.Location = New-Object System.Drawing.Point(120, 545)
     $recommended.Size = New-Object System.Drawing.Size(115, 30)
     $recommended.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $recommended.Tag = $list
     $recommended.Add_Click({
-        $entries = $list.Tag
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
         for ($index = 0; $index -lt $entries.Count; $index++) {
             $entry = $entries[$index]
             $keep = [bool]($entry.Protected -or $entry.DefaultKeep -or -not $entry.IsKnown)
-            $list.SetItemChecked($index, $keep)
+            $targetList.SetItemChecked($index, $keep)
         }
     })
     $form.Controls.Add($recommended)
@@ -1212,10 +1216,12 @@ function Show-AppxSelectionDialog {
     $clear.Location = New-Object System.Drawing.Point(243, 545)
     $clear.Size = New-Object System.Drawing.Size(110, 30)
     $clear.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $clear.Tag = $list
     $clear.Add_Click({
-        $entries = $list.Tag
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
         for ($index = 0; $index -lt $entries.Count; $index++) {
-            if ($entries[$index].IsKnown -and -not $entries[$index].Protected) { $list.SetItemChecked($index, $false) }
+            if ($entries[$index].IsKnown -and -not $entries[$index].Protected) { $targetList.SetItemChecked($index, $false) }
         }
     })
     $form.Controls.Add($clear)
@@ -1268,13 +1274,16 @@ function Show-AppxSelectionDialog {
             try {
                 if ($saveDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                     $savedProfilePath = $saveDialog.FileName
+                    $knownIds = @($Items | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id })
+                    $keptKnownIds = @($keepIds | Where-Object { $knownIds -contains $_ })
+                    $removeAllKnown = ($knownIds.Count -gt 0 -and $keptKnownIds.Count -eq 0)
+
                     [PSCustomObject]@{
                         SchemaVersion = 1
                         Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
                         Keep = @($keepIds | Sort-Object)
                         Remove = @($removeIds | Sort-Object)
-                        $knownIds = @($Items | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id })
-                        RemoveAllKnown = ($knownIds.Count -gt 0 -and @($keepIds | Where-Object { $knownIds -contains $_ }).Count -eq 0)
+                        RemoveAllKnown = $removeAllKnown
                     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
                 }
             }

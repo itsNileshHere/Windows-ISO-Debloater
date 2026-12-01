@@ -1986,11 +1986,12 @@ function Invoke-CapabilityRemovalWorkflow {
             }
 
             if (-not $groups.ContainsKey($logicalId)) {
+                $resolvedCategory = if ([string]::IsNullOrWhiteSpace($category)) { "Other" } else { $category }
                 $groups[$logicalId] = [PSCustomObject]@{
                     Id = $logicalId
                     Name = $friendlyName
                     DisplayName = $capabilityName
-                    Category = if ($category) { $category } else { "Other" }
+                    Category = $resolvedCategory
                     IsKnown = $isKnown
                     DefaultKeep = $defaultKeep
                     Protected = $protected

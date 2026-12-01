@@ -1215,7 +1215,7 @@ function Show-AppxSelectionDialog {
     $clear.Add_Click({
         $entries = $list.Tag
         for ($index = 0; $index -lt $entries.Count; $index++) {
-            if (-not $entries[$index].Protected) { $list.SetItemChecked($index, $false) }
+            if ($entries[$index].IsKnown -and -not $entries[$index].Protected) { $list.SetItemChecked($index, $false) }
         }
     })
     $form.Controls.Add($clear)

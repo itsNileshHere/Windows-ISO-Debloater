@@ -112,13 +112,13 @@ Examples:
 .\isoDebloaterScript.ps1 -AppxMode CustomProfile -AppxProfilePath ".\Profiles\AppX\MyProfile.json"
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Disable optimized image mounting and allow automatic Windows Updates
 .\isoDebloaterScript.ps1 -OptimizeMount no -DisableAutoUpdate no
 
 # Set Netherlands as the default OOBE region
 .\isoDebloaterScript.ps1 -NetherlandsRegion yes
-.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
 
 # Enable the optional Windows Setup hardware-check bypass
 .\isoDebloaterScript.ps1 -isoPath "C:\ISO\Windows.iso" -TPMBypass yes

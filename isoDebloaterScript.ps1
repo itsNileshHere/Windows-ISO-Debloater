@@ -1273,7 +1273,7 @@ function Show-AppxSelectionDialog {
                         Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
                         Keep = @($keepIds | Sort-Object)
                         Remove = @($removeIds | Sort-Object)
-                        RemoveAllKnown = ($keepIds.Count -eq 0)
+                        RemoveAllKnown = (@($keepIds | Where-Object { $_ -notlike "display:*" }).Count -eq 0)
                     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
                 }
             }
@@ -1463,8 +1463,10 @@ function Invoke-AppxRemovalWorkflow {
                 throw "AppX profile '$profilePath' must use SchemaVersion 1 and contain a Keep array."
             }
             $keepIds = @($profile.Keep | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            if ($mode -eq "CustomProfile" -and $keepIds.Count -eq 0 -and -not [bool]$profile.RemoveAllKnown) {
-                throw "AppX profile has an empty Keep list. Add RemoveAllKnown=true to explicitly allow removing every known optional app."
+            $availableCatalogIds = @($groups.Values | Where-Object { $_.IsKnown } | ForEach-Object { [string]$_.Id } | Sort-Object -Unique)
+            $availableCatalogKeepIds = @($keepIds | Where-Object { $availableCatalogIds -contains $_ })
+            if ($mode -eq "CustomProfile" -and $availableCatalogIds.Count -gt 0 -and $availableCatalogKeepIds.Count -eq 0 -and -not [bool]$profile.RemoveAllKnown) {
+                throw "AppX profile keeps no catalogued application present in this image. Add RemoveAllKnown=true to explicitly allow removing every known optional app."
             }
             if ($null -ne $profile.Remove) {
                 $removeIds = @($profile.Remove | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })

@@ -984,12 +984,6 @@ function Remove-Packages {
     # Each category is queried once. Matching and removal then operate on the
     # resulting DISM objects rather than re-querying DISM for every pattern.
     $config = @{
-        'Capability' = @{
-            GetCommand = { Get-WindowsCapability -Path $MountPath -ErrorAction Stop }
-            FilterProperty = 'Name'
-            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name -ErrorAction Stop }
-            LogPrefix = 'capability'
-        }
         'WindowsPackage' = @{
             GetCommand = { Get-WindowsPackage -Path $MountPath -ErrorAction Stop }
             FilterProperty = 'PackageName'

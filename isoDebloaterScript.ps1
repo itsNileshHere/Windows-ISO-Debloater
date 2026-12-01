@@ -1166,7 +1166,7 @@ function Show-AppxSelectionDialog {
 
     for ($i = 0; $i -lt $Items.Count; $i++) {
         $item = $Items[$i]
-        $kind = if ($item.Protected) { "PROTECTED" } elseif (-not $item.IsKnown) { "UNKNOWN" } else { $item.Category }
+        $kind = if ($item.ManagedByAI) { "AI option" } elseif ($item.Protected) { "PROTECTED" } elseif (-not $item.IsKnown) { "UNKNOWN" } else { $item.Category }
         $displayText = "{0}  |  {1}  |  {2}" -f $item.Name, $kind, $item.DisplayName
         [void]$list.Items.Add($displayText)
         $defaultChecked = [bool]($item.Protected -or $item.DefaultKeep -or -not $item.IsKnown)
@@ -1334,6 +1334,20 @@ function Invoke-AppxRemovalWorkflow {
             }
         }
 
+        # AI provisioned packages are handled by the dedicated AIRemove option later.
+        # Show them in the AppX inventory, but do not offer a conflicting removal choice here.
+        $aiManagedPatterns = @(
+            "Microsoft.Windows.Copilot*",
+            "Microsoft.Copilot*",
+            "MicrosoftWindows.Client.AIX*",
+            "MicrosoftWindows.Client.CoPilot*",
+            "MicrosoftWindows.Client.CoreAI*",
+            "Microsoft.Windows.Ai.Copilot.Provider*",
+            "Microsoft.Edge.GameAssist*",
+            "Microsoft.Office.ActionsServer*",
+            "Microsoft.WritingAssistant*"
+        )
+
         $groups = @{}
         $invalidRecords = 0
         foreach ($package in $inventory) {
@@ -1345,8 +1359,24 @@ function Invoke-AppxRemovalWorkflow {
                 continue
             }
 
+            $aiManaged = $false
+            foreach ($aiPattern in $aiManagedPatterns) {
+                if ($packageName -like $aiPattern) {
+                    $aiManaged = $true
+                    break
+                }
+            }
+
             $catalogItem = if ($catalogByDisplayName.ContainsKey($displayName)) { $catalogByDisplayName[$displayName] } else { $null }
-            if ($catalogItem) {
+            if ($aiManaged) {
+                $logicalId = "display:$displayName"
+                $friendlyName = $displayName
+                $category = "AI (managed by AI option)"
+                $isKnown = $false
+                $defaultKeep = $true
+                $protected = $true
+            }
+            elseif ($catalogItem) {
                 $logicalId = [string]$catalogItem.Id
                 $friendlyName = [string]$catalogItem.Name
                 $category = [string]$catalogItem.Category
@@ -1372,6 +1402,7 @@ function Invoke-AppxRemovalWorkflow {
                     IsKnown = $isKnown
                     DefaultKeep = $defaultKeep
                     Protected = $protected
+                    ManagedByAI = $aiManaged
                     PackageNames = @()
                 }
             }
@@ -1463,7 +1494,7 @@ function Invoke-AppxRemovalWorkflow {
         $keptCount = 0
         $unknownCount = 0
         foreach ($group in $groups.Values) {
-            if (-not $group.IsKnown) { $unknownCount++ }
+            if (-not $group.IsKnown -and -not $group.ManagedByAI) { $unknownCount++ }
 
             if ($group.Protected) {
                 $shouldRemove = $false

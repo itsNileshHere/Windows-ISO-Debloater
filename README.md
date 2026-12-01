@@ -5,7 +5,7 @@
 
 ## Overview
 
-A PowerShell utility for customizing Windows installation media. It can remove selected preinstalled AppX packages, Windows capabilities and packages, apply registry defaults, optionally remove selected AI components, integrate storage drivers, and create a bootable ISO.
+A PowerShell utility for customizing Windows installation media. It can remove selected preinstalled AppX packages and Windows capabilities, optionally run a separate low-level Windows package removal workflow, apply registry defaults, optionally remove selected AI components, integrate storage drivers, and create a bootable ISO.
 
 This fork aims to avoid fragile or undocumented system manipulation where practical. Review the changes described below before using the generated image: several existing customization choices remain opinionated and are not enabled through the main question list.
 
@@ -24,7 +24,7 @@ The following mechanisms have been removed:
 
 - **AppX applications:** removal is enabled by default. Choose a Recommended profile, an interactive keep list, or a reusable custom JSON profile. The workflow inventories the mounted image first, removes only catalogued optional apps excluded from the keep profile, and preserves unknown packages by default.
 - **Windows capabilities:** removal is enabled by default and uses an inventory-driven keep-profile workflow. The script inventories installed capabilities from the mounted image, matches known entries against `Data/CapabilityCatalog.json`, and removes known optional capabilities excluded from the selected profile. Unknown and ambiguous capabilities are preserved by default. Choose a Recommended profile, an interactive keep list, or a reusable custom JSON profile.
-- **Low-level Windows packages:** these remain separate from Capabilities and still use the existing pattern list in the script. They are not managed by the capability catalog or capability profiles.
+- **Low-level Windows packages:** these are independent from Capabilities and remain on the existing legacy pattern list in the script. They are not managed by the capability catalog or capability profiles, and are **disabled by default**. Enable them separately with `-WindowsPackagesRemove yes`.
 - **AI components:** optional on Windows 11 builds (22000 or later); disabled by default. When enabled, the script removes matching provisioned AppX packages and applies the related AI settings.
 - **Windows Setup hardware checks:** the optional `-TPMBypass yes` setting writes the five `LabConfig` values (TPM, Secure Boot, storage, CPU, and RAM checks) to the Windows Setup environment in `boot.wim` index 2. It does not fake hardware eligibility or suppress compatibility warnings. Installing on unsupported hardware remains unsupported and may affect compatibility, servicing, or updates.
 - **Optimized image mounting:** enabled by default. The script mounts `install.wim` and `boot.wim` with the DISM `-Optimize` / `/Optimize` option to reduce initial mount time; the first access to some directories can take longer. Disable it with `-OptimizeMount no`.
@@ -87,9 +87,10 @@ You can also use **Code → Download ZIP** on [this repository](https://github.c
 -AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
 -AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
 -AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile (relative paths use the current directory)
--CapabilitiesRemove "yes"         # Enable capability and low-level Windows package removal [Default: yes]
+-CapabilitiesRemove "yes"         # Enable Windows capability removal only [Default: yes]
 -CapabilitiesMode "Recommended"   # Recommended, Interactive, or CustomProfile
 -CapabilitiesProfilePath "path\profile.json" # Capability JSON keep profile; used with CustomProfile
+-WindowsPackagesRemove "yes"      # Enable separate legacy low-level CBS package removal [Default: no]
 -AIRemove "yes"                   # Remove optional AI components on Windows 11 [Default: no]
 -TPMBypass "yes"                  # Apply the optional LabConfig setup-check bypass [Default: no]
 -DisableDeviceEncryption "yes"    # Prevent automatic Device Encryption [Default: yes]
@@ -99,7 +100,7 @@ You can also use **Code → Download ZIP** on [this repository](https://github.c
 -useOscdimg "yes"                 # Use oscdimg.exe to create the ISO [Default: yes]
 ```
 
-When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default; AppX and Windows capability removal use their respective Recommended profiles. The Interactive AppX and Capabilities modes require a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply the matching `-AppxProfilePath` or `-CapabilitiesProfilePath`. Capability profiles govern Windows capabilities only; the separate low-level Windows package list is still processed when `-CapabilitiesRemove yes` is enabled. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
+When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default; AppX and Windows capability removal use their respective Recommended profiles. The Interactive AppX and Capabilities modes require a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply the matching `-AppxProfilePath` or `-CapabilitiesProfilePath`. Capability profiles govern Windows capabilities only. Low-level Windows package removal is a separate option, is disabled by default, and runs only when `-WindowsPackagesRemove yes` is supplied. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
 
 Examples:
 
@@ -124,6 +125,9 @@ Examples:
 
 # Apply a saved custom capability keep profile
 .\isoDebloaterScript.ps1 -CapabilitiesMode CustomProfile -CapabilitiesProfilePath ".\Profiles\Capabilities\MyProfile.json"
+
+# Enable the separate legacy low-level Windows package removal workflow
+.\isoDebloaterScript.ps1 -WindowsPackagesRemove yes
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
 .\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
@@ -218,7 +222,7 @@ Example custom profile:
 
 A custom profile with an empty `Keep` array is rejected unless it explicitly contains `"RemoveAllKnown": true`. Unknown capabilities are preserved by default; they can be explicitly selected for removal in the interactive checklist and are then recorded by their exact capability name. Invalid or ambiguously matched inventory entries are also preserved.
 
-The catalog currently describes the optional capabilities selected by the previous pattern list. Windows Hello Face is marked `Protected` and cannot be removed through this workflow. The separate `$windowsPackagesToRemove` list still uses the legacy pattern-based remover and is not included in capability profiles.
+The catalog currently describes the optional capabilities selected by the previous pattern list. Windows Hello Face is marked `Protected` and cannot be removed through this workflow. The separate `$windowsPackagesToRemove` list still uses the legacy pattern-based remover, is not included in capability profiles, and is processed only when `-WindowsPackagesRemove yes` is enabled.
 
 ## ISO creation
 

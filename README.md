@@ -1,8 +1,7 @@
 # Windows-ISO-Debloater
 
-![Stars](https://img.shields.io/github/stars/itsNileshHere/Windows-ISO-Debloater?style=for-the-badge)
-[![Version](https://img.shields.io/github/v/release/itsNileshHere/Windows-ISO-Debloater?color=%230567ff&label=Latest%20Release&style=for-the-badge)](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
-[![Total Downloads](https://img.shields.io/github/downloads/itsNileshHere/Windows-ISO-Debloater/total?label=Total%20Downloads&style=for-the-badge)](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest)
+![Stars](https://img.shields.io/github/stars/YAGOPOP/Windows-ISO-Debloater?style=for-the-badge)
+![License](https://img.shields.io/github/license/YAGOPOP/Windows-ISO-Debloater?style=for-the-badge)
 
 ## Overview
 
@@ -51,17 +50,20 @@ Those are upstream test notes, not a claim that every change in this fork has be
 
 ## Quick installation
 
-### Option 1: PowerShell command
-
-Launch PowerShell as **Administrator** and execute:
+Clone this fork so that the script has access to the accompanying data, profiles, and other repository files:
 
 ```powershell
-irm "https://itsnileshhere.pages.dev/wid" | iex
+git clone https://github.com/YAGOPOP/Windows-ISO-Debloater.git
+Set-Location Windows-ISO-Debloater
 ```
 
-### Option 2: Manual download and execution
+Launch PowerShell as **Administrator** from the repository directory and run:
 
-Download the latest `isoDebloaterScript.ps1` from the [GitHub releases page](https://github.com/itsNileshHere/Windows-ISO-Debloater/releases/latest).
+```powershell
+.\isoDebloaterScript.ps1
+```
+
+You can also use **Code → Download ZIP** on [this repository](https://github.com/YAGOPOP/Windows-ISO-Debloater), extract the archive, and run the script from the extracted directory.
 
 ### Command-line arguments
 
@@ -228,4 +230,4 @@ This script modifies Windows installation images and registry hives. Changes can
 
 ## License
 
-This project is licensed under the [GPL-3.0 License](https://github.com/itsNileshHere/Windows-ISO-Debloater/blob/main/LICENSE).
+This project is licensed under the [GPL-3.0 License](LICENSE).

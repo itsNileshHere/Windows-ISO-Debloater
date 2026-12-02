@@ -603,8 +603,8 @@
         "aimgr"
       ],
       "Category": "AI",
-      "Description": "Local AI feature manager",
-      "DefaultKeep": false,
+      "Description": "Windows AI Manager package for AI-related features",
+      "DefaultKeep": true,
       "Protected": false
     },
     {
@@ -692,7 +692,7 @@
       ],
       "Category": "Productivity",
       "Description": "Background action handler for Microsoft Office apps",
-      "DefaultKeep": false,
+      "DefaultKeep": true,
       "Protected": false
     },
     {
@@ -703,7 +703,7 @@
       ],
       "Category": "Productivity",
       "Description": "Push notification support for Microsoft Office apps",
-      "DefaultKeep": false,
+      "DefaultKeep": true,
       "Protected": false
     },
     {

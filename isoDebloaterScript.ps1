@@ -3000,15 +3000,18 @@ Write-Log -msg "Disabling WinGet Microsoft Store source"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppInstaller" /v "EnableMicrosoftStoreSource" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Check if Autounattend.xml exists before copying
-if (Test-Path -Path $autounattendXmlPath) {
+# Copy the unattended setup answer file when it is available.
+if (Test-Path -LiteralPath $autounattendXmlPath -PathType Leaf) {
+    Write-Host -NoNewline ("  Copying Autounattend.xml".PadRight($statusColumn))
     Write-Log -msg "Copying Autounattend.xml"
-    Copy-Item -Path $autounattendXmlPath -Destination $destinationPath -Force
-} else {
-    Write-Warning "Autounattend.xml not found at $autounattendXmlPath"
-    Write-Log -msg "Warning: Autounattend.xml not found at $autounattendXmlPath"
+    Copy-Item -LiteralPath $autounattendXmlPath -Destination $destinationPath -Force -ErrorAction Stop
+    Write-Host "[DONE]" -ForegroundColor Green
 }
-Write-Host "[DONE]" -ForegroundColor Green
+else {
+    Write-Host -NoNewline ("  Autounattend.xml not found".PadRight($statusColumn))
+    Write-Log -msg "Autounattend.xml not found at $autounattendXmlPath"
+    Write-Host "[SKIPPED]" -ForegroundColor Yellow
+}
 
 # Optionally set the default country/region on the Windows OOBE region-selection page.
 # Oobe.xml expects a decimal GeoID; the Netherlands is GeoID 176 (0xB0).
@@ -3044,6 +3047,7 @@ else {
 }
 
 # Hide the Windows Chat taskbar icon
+Write-Host -NoNewline ("  Hiding the Windows Chat taskbar icon".PadRight($statusColumn))
 Write-Log -msg "Hiding the Windows Chat taskbar icon"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green

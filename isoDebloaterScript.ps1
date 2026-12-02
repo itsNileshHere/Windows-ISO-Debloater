@@ -655,6 +655,47 @@ function Get-ImageIndex {
     }
 }
 
+# Resolve the requested image edition or validate the interactively entered index.
+function Resolve-ImageIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]]$Images,
+
+        [string]$Edition,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Prompt
+    )
+
+    $availableImages = ($Images | ForEach-Object { "$($_.Index). $($_.ImageName)" }) -join "; "
+
+    if (-not [string]::IsNullOrWhiteSpace($Edition)) {
+        $matchedImages = @($Images | Where-Object { $_.ImageName -ieq $Edition })
+        if ($matchedImages.Count -eq 1) {
+            return [int]$matchedImages[0].Index
+        }
+
+        $reason = if ($matchedImages.Count -eq 0) { "was not found" } else { "matches multiple images" }
+        throw "Requested Windows edition '$Edition' $reason. Available images: $availableImages"
+    }
+
+    $availableIndexes = ($Images | ForEach-Object { [string]$_.Index }) -join ", "
+    while ($true) {
+        $indexInput = Read-Host -Prompt $Prompt
+        $parsedIndex = 0
+
+        if ([int]::TryParse([string]$indexInput, [ref]$parsedIndex)) {
+            $matchedImages = @($Images | Where-Object { [int]$_.Index -eq $parsedIndex })
+            if ($matchedImages.Count -eq 1) {
+                return [int]$matchedImages[0].Index
+            }
+        }
+
+        Write-Warning "Invalid image index. Available indices: $availableIndexes"
+    }
+}
+
 # Oscdimg Path
 $Oscdimg = Join-Path -Path $script:WorkRoot -ChildPath 'Tools\oscdimg.exe'
 $installedOscdimg = Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
@@ -858,19 +899,10 @@ if (-not (Test-Path $installWimPath)) {
             foreach ($image in $esdInfo) {
                 Write-Host "$($image.Index). $($image.ImageName)"
             }
-            # If winEdition is specified, find the index; else prompt user
-            if ($winEdition) {
-                $matchedImage = $esdInfo | Where-Object { $_.ImageName -ieq $winEdition }
-                if ($matchedImage) { $sourceIndex = $matchedImage.Index }
-                else { $sourceIndex = 1 }
-            }
-            else { $sourceIndex = Read-Host -Prompt "`nEnter the index to convert and mount" }
-            # Check if the index is valid, print selected "ImageIndex - ImageName"
-            $selectedImage = $esdInfo | Where-Object { $_.Index -eq [int]$sourceIndex }
-            if ($selectedImage) {
-                Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
-                Write-Log -msg "Converting and Mounting image: $sourceIndex. $($selectedImage.ImageName)"
-            }
+            $sourceIndex = Resolve-ImageIndex -Images $esdInfo -Edition $winEdition -Prompt "`nEnter the index to convert and mount"
+            $selectedImage = $esdInfo | Where-Object { $_.Index -eq $sourceIndex } | Select-Object -First 1
+            Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
+            Write-Log -msg "Converting and Mounting image: $sourceIndex. $($selectedImage.ImageName)"
 
             # Convert ESD to WIM
             Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {dism /Export-Image /SourceImageFile:$installEsdPath /SourceIndex:$sourceIndex /DestinationImageFile:$installWimPath /Compress:max /CheckIntegrity}
@@ -910,19 +942,10 @@ else {
         foreach ($image in $wimInfo) {
             Write-Host "$($image.Index). $($image.ImageName)"
         }
-        # If winEdition is specified, find the index; else prompt user
-        if ($winEdition) {
-            $matchedImage = $wimInfo | Where-Object { $_.ImageName -ieq $winEdition }
-            if ($matchedImage) { $sourceIndex = $matchedImage.Index }
-            else { $sourceIndex = 1 }
-        }
-        else { $sourceIndex = Read-Host -Prompt "`nEnter the index to mount" }
-        # Check if the index is valid, print selected "ImageIndex - ImageName"
-        $selectedImage = $wimInfo | Where-Object { $_.Index -eq [int]$sourceIndex }
-        if ($selectedImage) {
-            Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
-            Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
-        }
+        $sourceIndex = Resolve-ImageIndex -Images $wimInfo -Edition $winEdition -Prompt "`nEnter the index to mount"
+        $selectedImage = $wimInfo | Where-Object { $_.Index -eq $sourceIndex } | Select-Object -First 1
+        Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
+        Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
 
         Mount-WindowsImageWithOption -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir -Optimize $DoOptimizeMount
     }
@@ -2969,6 +2992,7 @@ Write-Log -msg "Tweaking OOBE Settings"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNRO" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNROGatherOptions" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+Write-Host "[DONE]" -ForegroundColor Green
 
 # Disable the Microsoft Store source in WinGet without disabling WinGet itself.
 Write-Host -NoNewline ("  Disabling WinGet Microsoft Store source".PadRight($statusColumn))
@@ -3193,59 +3217,43 @@ if ($DoDriverIntegrate) {
     Write-Host ("  This may take some time") -ForegroundColor DarkGray
     Write-Log -msg "Starting Intel RST/VMD driver integration"
 
-    Test-InternetConnection | Out-Null
-
     $driverTempPath = Join-Path -Path $script:WorkRoot -ChildPath 'drivers'
     $driverZipPath = Join-Path -Path $driverTempPath -ChildPath 'drivers.zip'
     $driverExtractPath = Join-Path -Path $driverTempPath -ChildPath 'extracted'
     $DriverURL = "https://github.com/itsNileshHere/Windows-ISO-Debloater/archive/refs/heads/main.zip"
 
     try {
+        Test-InternetConnection | Out-Null
+
         # Create temp directories
-        New-Item -ItemType Directory -Path $driverTempPath -Force 2>&1 | Write-Log
-        New-Item -ItemType Directory -Path $driverExtractPath -Force 2>&1 | Write-Log
+        New-Item -ItemType Directory -Path $driverTempPath -Force -ErrorAction Stop | Out-Null
+        New-Item -ItemType Directory -Path $driverExtractPath -Force -ErrorAction Stop | Out-Null
 
         # Download drivers
-        Write-Host "  - Downloading drivers..."  -ForegroundColor DarkGray
-        $ProgressPreference = 'SilentlyContinue'
+        Write-Host "  - Downloading drivers..." -ForegroundColor DarkGray
+        $previousProgressPreference = $ProgressPreference
         try {
+            $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest -Uri $DriverURL -OutFile $driverZipPath -UseBasicParsing -ErrorAction Stop
         }
-        catch {
-            Write-Host "Failed to download drivers" -ForegroundColor Red
-            Write-Log -msg "Driver download failed: $_"
-            return
-        }
         finally {
-            $ProgressPreference = 'Continue'
+            $ProgressPreference = $previousProgressPreference
         }
 
-        # Verify download
-        if (-not (Test-Path $driverZipPath)) {
-            Write-Host "Driver download failed - file not found" -ForegroundColor Red
-            Write-Log -msg "Driver zip file not found at: $driverZipPath"
-            return
+        if (-not (Test-Path -LiteralPath $driverZipPath -PathType Leaf)) {
+            throw "Driver archive was not downloaded to '$driverZipPath'."
         }
         Write-Log -msg "Drivers downloaded to $driverZipPath"
 
         # Extract drivers
         Write-Host "  - Extracting drivers..." -ForegroundColor DarkGray
-        try {
-            Expand-Archive -Path $driverZipPath -DestinationPath $driverExtractPath -Force -ErrorAction Stop
-        }
-        catch {
-            Write-Host "Failed to extract drivers" -ForegroundColor Red
-            Write-Log -msg "Driver extraction failed: $_"
-            return
-        }
+        Expand-Archive -LiteralPath $driverZipPath -DestinationPath $driverExtractPath -Force -ErrorAction Stop
         Write-Log -msg "Drivers extracted to $driverExtractPath"
 
         # Get and verify driver path
         $driverSourcePath = Join-Path $driverExtractPath "Windows-ISO-Debloater-main\Drivers"
-        if (-not (Test-Path $driverSourcePath)) {
-            Write-Host "Driver folder not found in extracted files" -ForegroundColor Red
-            Write-Log -msg "Driver folder not found at: $driverSourcePath"
-            return
+        if (-not (Test-Path -LiteralPath $driverSourcePath -PathType Container)) {
+            throw "Driver folder was not found at '$driverSourcePath'."
         }
         Write-Log -msg "Driver source path verified: $driverSourcePath"
 
@@ -3254,28 +3262,64 @@ if ($DoDriverIntegrate) {
         Invoke-DismFailsafe {Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$installMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
         Write-Log -msg "Drivers added to install.wim"
 
-        # Add drivers to boot.wim
+        # Add drivers to boot.wim. Always discard the mount if driver injection fails.
         Write-Host "  - Adding drivers to boot.wim..." -ForegroundColor DarkGray
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
         $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
-        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
+        New-Item -ItemType Directory -Path $bootMountDir -Force -ErrorAction Stop | Out-Null
 
-        # Mount boot.wim, Add drivers, and unmount
-        Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
-        Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
-        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+        $bootImageMounted = $false
+        $bootDriverAddSucceeded = $false
+        try {
+            Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
+            $bootImageMounted = $true
+
+            Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
+            $bootDriverAddSucceeded = $true
+        }
+        finally {
+            if ($bootImageMounted) {
+                try {
+                    if ($bootDriverAddSucceeded) {
+                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+                    }
+                    else {
+                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                    }
+                    $bootImageMounted = $false
+                }
+                catch {
+                    $unmountFailure = $_
+
+                    if ($bootDriverAddSucceeded) {
+                        try {
+                            Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                            $bootImageMounted = $false
+                        }
+                        catch {
+                            throw "Failed to save boot.wim ($($unmountFailure.Exception.Message)) and the discard fallback also failed ($($_.Exception.Message))."
+                        }
+
+                        throw "Failed to save boot.wim; its driver changes were discarded. $($unmountFailure.Exception.Message)"
+                    }
+
+                    throw "Failed to discard boot.wim after the driver addition failed: $($unmountFailure.Exception.Message)"
+                }
+            }
+        }
 
         Write-Log -msg "Drivers added to boot.wim"
-
         Write-Host ("[OK] Driver integration completed") -ForegroundColor Green
         Write-Log -msg "Driver integration completed"
     }
     catch {
-        Write-Host "Driver integration failed - skipping" -ForegroundColor Red
+        Write-Host "Driver integration failed - continuing without completing driver integration" -ForegroundColor Red
         Write-Log -msg "Driver integration failed: $_"
     }
     finally {
-        Remove-Item -Path $driverTempPath -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+        if (Test-Path -LiteralPath $driverTempPath) {
+            Remove-Item -LiteralPath $driverTempPath -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+        }
     }
 }
 else {
@@ -3522,9 +3566,10 @@ else {
 '@
     }
 
-    try {
-        $comObjects = @()
+    $comObjects = @()
+    $isoCreationSucceeded = $false
 
+    try {
         # Initialize boot configuration
         $bootStream = New-Object -ComObject ADODB.Stream -Property @{ Type = 1 }
         $comObjects += $bootStream
@@ -3558,14 +3603,27 @@ else {
         $resultImage = $FSImage.CreateResultImage()
         $comObjects += $resultImage
 
-        [ISOWriter]::Create($ISOFile, [ref]$resultImage.ImageStream, $resultImage.BlockSize, $resultImage.TotalBlocks) | Out-Null
-
-        if ((Get-Item $ISOFile).Length -eq ($resultImage.BlockSize * $resultImage.TotalBlocks)) {
-            Write-Log -msg "ISO successfully created at: $ISOFile"
+        $writerSucceeded = [ISOWriter]::Create($ISOFile, [ref]$resultImage.ImageStream, $resultImage.BlockSize, $resultImage.TotalBlocks)
+        if (-not $writerSucceeded) {
+            throw "The ISO writer did not report success."
         }
+
+        if (-not (Test-Path -LiteralPath $ISOFile -PathType Leaf)) {
+            throw "The ISO writer did not create the expected output file: $ISOFile"
+        }
+
+        $expectedLength = [long]$resultImage.BlockSize * [long]$resultImage.TotalBlocks
+        $actualLength = (Get-Item -LiteralPath $ISOFile -ErrorAction Stop).Length
+        if ($actualLength -ne $expectedLength) {
+            throw "The created ISO has an unexpected size. Expected $expectedLength bytes; found $actualLength bytes."
+        }
+
+        $isoCreationSucceeded = $true
+        Write-Log -msg "ISO successfully created at: $ISOFile ($actualLength bytes)"
     }
     catch {
-        Write-Log -msg "ISO creation failed: $_" -Type Error
+        Write-Host "ISO creation failed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log -msg "ISO creation failed: $($_.Exception.Message)"
     }
     finally {
         foreach ($obj in $comObjects) {
@@ -3575,7 +3633,10 @@ else {
         }
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
-        Write-Host "[OK] ISO creation successful" -ForegroundColor Green
+
+        if ($isoCreationSucceeded) {
+            Write-Host "[OK] ISO creation successful" -ForegroundColor Green
+        }
     }
 }
 

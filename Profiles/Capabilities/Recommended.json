@@ -1,0 +1,9 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Recommended",
+  "Description": "Preserves protected capabilities such as Windows Hello Face and removes the known optional capabilities previously selected by the script. Unknown installed capabilities are preserved.",
+  "Keep": [
+    "hello-face"
+  ],
+  "RemoveAllKnown": false
+}

@@ -3407,7 +3407,39 @@ try {
     Exit 1
 }
 
-$ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($ISOFile)
+$selectedEditionName = ""
+if ($selectedImage) {
+    $selectedEditionName = [string]$selectedImage.ImageName
+}
+
+if ([string]::IsNullOrWhiteSpace($selectedEditionName)) {
+    Write-Host "`nError: Unable to determine the selected Windows edition for the ISO volume label." -ForegroundColor Red
+    Write-Log -msg "ISO creation aborted: selected Windows edition name is unavailable"
+    Remove-TempFiles
+    Pause
+    Exit 1
+}
+
+# Use the selected Windows edition as the ISO volume label, normalized for OSCDIMG.
+$isoVolumeLabel = [regex]::Replace($selectedEditionName.Trim(), '[^\p{L}\p{N} _-]+', '-')
+$isoVolumeLabel = [regex]::Replace($isoVolumeLabel, '\s+', ' ')
+$trimVolumeLabelCharacters = [char[]]@(' ', '-')
+$isoVolumeLabel = $isoVolumeLabel.Trim($trimVolumeLabelCharacters)
+
+if ($isoVolumeLabel.Length -gt 32) {
+    $isoVolumeLabel = $isoVolumeLabel.Substring(0, 32).TrimEnd($trimVolumeLabelCharacters)
+}
+
+if ([string]::IsNullOrWhiteSpace($isoVolumeLabel)) {
+    Write-Host "`nError: The selected Windows edition cannot be used as an ISO volume label." -ForegroundColor Red
+    Write-Log -msg "ISO creation aborted: normalized ISO volume label is empty"
+    Remove-TempFiles
+    Pause
+    Exit 1
+}
+
+Write-Log -msg "Selected Windows edition for ISO volume label: $selectedEditionName"
+Write-Log -msg "ISO volume label (maximum 32 characters): $isoVolumeLabel"
 Write-Log -msg "ISO output path set to: $ISOFile"
 
 if ($DoUseOscdimg) {
@@ -3479,7 +3511,7 @@ if ($DoUseOscdimg) {
             "-h",               # Show hidden files
             "-u2",              # UDF 2.0
             "-udfver102",       # UDF version 1.02
-            "-l$ISOFileName",   # Set volume label
+            "`"-l$isoVolumeLabel`"",   # Set volume label from the selected Windows edition
             "`"$destinationPath`"",
             "`"$ISOFile`""
         )
@@ -3545,7 +3577,7 @@ else {
             FileSystemsToCreate = 4
             UDFRevision = 0x102
             FreeMediaBlocks = 0
-            VolumeName = $ISOFileName
+            VolumeName = $isoVolumeLabel
         }
         $comObjects += $FSImage
 

@@ -604,7 +604,7 @@
       ],
       "Category": "AI",
       "Description": "Windows AI Manager package for AI-related features",
-      "DefaultKeep": true,
+      "DefaultKeep": false,
       "Protected": false
     },
     {
@@ -648,7 +648,7 @@
       ],
       "Category": "Browser",
       "Description": "Microsoft Edge browser package",
-      "DefaultKeep": true,
+      "DefaultKeep": false,
       "Protected": false
     },
     {

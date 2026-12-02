@@ -1,0 +1,127 @@
+{
+  "SchemaVersion": 1,
+  "Description": "Known optional offline Windows CBS packages. Only catalogued package records in the Installed state are eligible for removal. Unknown packages and records in all other states are preserved.",
+  "Packages": [
+    {
+      "Id": "internet-explorer",
+      "Name": "Internet Explorer optional package",
+      "NamePatterns": [
+        "Microsoft-Windows-InternetExplorer-Optional-Package*"
+      ],
+      "Category": "Legacy",
+      "Description": "Legacy Internet Explorer optional Windows package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-handwriting",
+      "Name": "Handwriting recognition",
+      "NamePatterns": [
+        "Microsoft-Windows-LanguageFeatures-Handwriting-{Language}-Package*"
+      ],
+      "Category": "Language",
+      "Description": "Handwriting recognition support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-ocr",
+      "Name": "Optical character recognition",
+      "NamePatterns": [
+        "Microsoft-Windows-LanguageFeatures-OCR-{Language}-Package*"
+      ],
+      "Category": "Language",
+      "Description": "OCR support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-speech",
+      "Name": "Speech recognition",
+      "NamePatterns": [
+        "Microsoft-Windows-LanguageFeatures-Speech-{Language}-Package*"
+      ],
+      "Category": "Language",
+      "Description": "Speech recognition support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "language-text-to-speech",
+      "Name": "Text-to-speech",
+      "NamePatterns": [
+        "Microsoft-Windows-LanguageFeatures-TextToSpeech-{Language}-Package*"
+      ],
+      "Category": "Language",
+      "Description": "Text-to-speech support for the image language",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "media-player-legacy",
+      "Name": "Windows Media Player (legacy)",
+      "NamePatterns": [
+        "Microsoft-Windows-MediaPlayer-Package*"
+      ],
+      "Category": "Media",
+      "Description": "Legacy Windows Media Player servicing package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "steps-recorder",
+      "Name": "Steps Recorder",
+      "NamePatterns": [
+        "Microsoft-Windows-StepsRecorder-Package*"
+      ],
+      "Category": "Utilities",
+      "Description": "Legacy Steps Recorder servicing package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "tablet-pc-math",
+      "Name": "Math Input Panel",
+      "NamePatterns": [
+        "Microsoft-Windows-TabletPCMath-Package*"
+      ],
+      "Category": "Utilities",
+      "Description": "Tablet PC handwriting math recognition package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "wallpaper-content-extended",
+      "Name": "Extended wallpaper content",
+      "NamePatterns": [
+        "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*"
+      ],
+      "Category": "Personalization",
+      "Description": "Optional extended Windows wallpaper content",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "wordpad",
+      "Name": "WordPad",
+      "NamePatterns": [
+        "Microsoft-Windows-WordPad-FoD-Package*"
+      ],
+      "Category": "Utilities",
+      "Description": "Legacy WordPad feature-on-demand package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "windows-hello-face",
+      "Name": "Windows Hello Face",
+      "NamePatterns": [
+        "Microsoft-Windows-Hello-Face-Package*"
+      ],
+      "Category": "Security",
+      "Description": "Windows Hello facial recognition; protected because removing it can break face sign-in",
+      "DefaultKeep": true,
+      "Protected": true
+    }
+  ]
+}

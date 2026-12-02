@@ -19,6 +19,8 @@ param(
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$CapabilitiesMode = "",
     [string]$CapabilitiesProfilePath = "",
     [ValidateSet("yes", "no")]$WindowsPackagesRemove = "",
+    [ValidateSet("Recommended", "Interactive", "CustomProfile")]$WindowsPackagesMode = "",
+    [string]$WindowsPackagesProfilePath = "",
     [ValidateSet("yes", "no")]$AIRemove = "",
     [ValidateSet("yes", "no")]$TPMBypass = "",
     [ValidateSet("yes", "no")]$DisableDeviceEncryption = "",
@@ -48,6 +50,14 @@ if ($noPrompt) {
         Write-Error "-CapabilitiesProfilePath is required when -CapabilitiesMode CustomProfile is used with -noPrompt."
         Exit 1
     }
+    if ($WindowsPackagesMode -eq "Interactive" -and $WindowsPackagesRemove -eq "yes") {
+        Write-Error "-WindowsPackagesMode Interactive cannot be used with -noPrompt."
+        Exit 1
+    }
+    if ($WindowsPackagesMode -eq "CustomProfile" -and $WindowsPackagesRemove -eq "yes" -and [string]::IsNullOrWhiteSpace($WindowsPackagesProfilePath)) {
+        Write-Error "-WindowsPackagesProfilePath is required when -WindowsPackagesMode CustomProfile is used with -noPrompt."
+        Exit 1
+    }
 }
 if ($AppxProfilePath -and $AppxMode -and $AppxMode -ne "CustomProfile") {
     Write-Error "-AppxProfilePath can only be used with -AppxMode CustomProfile."
@@ -55,6 +65,10 @@ if ($AppxProfilePath -and $AppxMode -and $AppxMode -ne "CustomProfile") {
 }
 if ($CapabilitiesProfilePath -and $CapabilitiesMode -and $CapabilitiesMode -ne "CustomProfile") {
     Write-Error "-CapabilitiesProfilePath can only be used with -CapabilitiesMode CustomProfile."
+    Exit 1
+}
+if ($WindowsPackagesProfilePath -and $WindowsPackagesMode -and $WindowsPackagesMode -ne "CustomProfile") {
+    Write-Error "-WindowsPackagesProfilePath can only be used with -WindowsPackagesMode CustomProfile."
     Exit 1
 }
 
@@ -88,6 +102,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if ($CapabilitiesProfilePath -and -not [System.IO.Path]::IsPathRooted($CapabilitiesProfilePath)) {
         $CapabilitiesProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $CapabilitiesProfilePath))
     }
+    if ($WindowsPackagesProfilePath -and -not [System.IO.Path]::IsPathRooted($WindowsPackagesProfilePath)) {
+        $WindowsPackagesProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $WindowsPackagesProfilePath))
+    }
 
     $params = @()
     $PSBoundParameters.GetEnumerator() | ForEach-Object {
@@ -98,6 +115,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             elseif ($_.Key -eq 'outputISO' -and $outputISO) { $params += "-$($_.Key)", "`"$outputISO`"" }
             elseif ($_.Key -eq 'AppxProfilePath' -and $AppxProfilePath) { $params += "-$($_.Key)", "`"$AppxProfilePath`"" }
             elseif ($_.Key -eq 'CapabilitiesProfilePath' -and $CapabilitiesProfilePath) { $params += "-$($_.Key)", "`"$CapabilitiesProfilePath`"" }
+            elseif ($_.Key -eq 'WindowsPackagesProfilePath' -and $WindowsPackagesProfilePath) { $params += "-$($_.Key)", "`"$WindowsPackagesProfilePath`"" }
             else { $params += "-$($_.Key)", "`"$($_.Value)`"" }
         }
     }
@@ -124,7 +142,7 @@ Write-Host "`n*Important Notes: " -ForegroundColor Yellow
 Write-Host "  1. Some prompts will appear during the process."
 Write-Host "  2. Administrative privileges are required to run this script."
 Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. AppX applications and Windows capabilities support Recommended, Interactive, and CustomProfile keep lists."
+Write-Host "  4. AppX, Windows capabilities, and Windows packages support independent keep-profile workflows."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
@@ -941,7 +959,7 @@ $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $tr
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
 $DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove optional Windows capabilities?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
-$DoWindowsPackagesRemove = Get-ParameterValue -ParameterValue $WindowsPackagesRemove -DefaultValue $false -Question "Remove low-level Windows packages?" -Description "Default: No. Runs the separate legacy pattern-based CBS package removal workflow."
+$DoWindowsPackagesRemove = Get-ParameterValue -ParameterValue $WindowsPackagesRemove -DefaultValue $false -Question "Remove optional Windows packages?" -Description "Default: No. Uses a package keep profile; only known Installed packages are eligible for removal."
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
     $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
@@ -955,153 +973,7 @@ $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $tr
 
 # Windows capabilities are handled by the inventory/catalog/profile workflow below.
 
-# Windows packages to remove (case-insensitive alphabetical order).
-$windowsPackagesToRemove = @(
-    "Microsoft-Windows-InternetExplorer-Optional-Package*",
-    "Microsoft-Windows-LanguageFeatures-Handwriting-$langCode-Package*",
-    "Microsoft-Windows-LanguageFeatures-OCR-$langCode-Package*",
-    "Microsoft-Windows-LanguageFeatures-Speech-$langCode-Package*",
-    "Microsoft-Windows-LanguageFeatures-TextToSpeech-$langCode-Package*",
-    "Microsoft-Windows-MediaPlayer-Package*",
-    "Microsoft-Windows-StepsRecorder-Package*",
-    "Microsoft-Windows-TabletPCMath-Package*",
-    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package*",
-    "Microsoft-Windows-WordPad-FoD-Package*"
-
-    # Optional package (disabled by default; uncomment to include).
-    # "Microsoft-Windows-Hello-Face-Package" # Removing may break Windows Hello
-)
-
-function Remove-Packages {
-    param(
-        [string[]]$Patterns,
-        [string]$SectionTitle,
-        [string]$PackageType,
-        [string]$MountPath,
-        [int]$StartIndex = 1,
-        [int]$TotalCount,
-        [int]$StatusColumn
-    )
-
-    # Each category is queried once. Matching and removal then operate on the
-    # resulting DISM objects rather than re-querying DISM for every pattern.
-    $config = @{
-        'WindowsPackage' = @{
-            GetCommand = { Get-WindowsPackage -Path $MountPath -ErrorAction Stop }
-            FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop }
-            LogPrefix = 'Windows package'
-        }
-    }
-
-    if ($SectionTitle) {
-        Write-Host ([Environment]::NewLine + $SectionTitle) -ForegroundColor Cyan
-        Write-Log -msg $SectionTitle
-    }
-
-    $cfg = $config[$PackageType]
-    if (-not $cfg) {
-        throw "Unsupported package type: $PackageType"
-    }
-
-    $filterProp = $cfg.FilterProperty
-
-    # Read the mounted image inventory exactly once for this package type.
-    try {
-        $inventory = @(& $cfg.GetCommand)
-        Write-Log -msg "Enumerated $($inventory.Count) $PackageType objects from the mounted image."
-    }
-    catch {
-        Write-Log -msg "Failed to enumerate $PackageType objects: $($_.Exception.Message)"
-        Write-Host "  [ERROR] Failed to enumerate $PackageType objects." -ForegroundColor Red
-        return
-    }
-
-    # Keep per-pattern results for readable output, but build a deduplicated
-    # candidate set so overlapping wildcard patterns cannot remove one object
-    # more than once.
-    $patternResults = @()
-    $candidates = @{}
-
-    for ($i = 0; $i -lt $Patterns.Count; $i++) {
-        $pattern = $Patterns[$i]
-        $matchedItems = @(
-            $inventory | Where-Object {
-                $null -ne $_.$filterProp -and $_.$filterProp -like $pattern
-            }
-        )
-
-        $patternResults += [PSCustomObject]@{
-            Pattern = $pattern
-            Matches = $matchedItems.Count
-            Removed = 0
-            Failed = 0
-        }
-
-        foreach ($item in $matchedItems) {
-            $itemName = [string]$item.$filterProp
-            if ([string]::IsNullOrWhiteSpace($itemName)) {
-                continue
-            }
-
-            $identity = $itemName
-            if ([string]::IsNullOrWhiteSpace($identity)) {
-                continue
-            }
-
-            if (-not $candidates.ContainsKey($identity)) {
-                $candidates[$identity] = [PSCustomObject]@{
-                    Item = $item
-                    Name = $itemName
-                    Identity = $identity
-                    PatternIndexes = @()
-                }
-            }
-
-            $candidate = $candidates[$identity]
-            if ($candidate.PatternIndexes -notcontains $i) {
-                $candidate.PatternIndexes += $i
-            }
-        }
-    }
-
-    $removedUnique = 0
-    $failedUnique = 0
-
-    # Remove each matched object once, and report its result immediately.
-    $candidateNames = @($candidates.Keys | Sort-Object { $candidates[$_].Name })
-    $candidateCount = $candidateNames.Count
-    $candidateIndex = 0
-
-    foreach ($candidateName in $candidateNames) {
-        $candidate = $candidates[$candidateName]
-        $candidateIndex++
-        $counter = "[{0}/{1}]" -f $candidateIndex, $candidateCount
-        $initialOutput = "  $counter $($candidate.Name)"
-        Write-Host $initialOutput -NoNewline
-
-        try {
-            & $cfg.RemoveCommand $candidate.Item 2>&1 | Write-Log
-            $removedUnique++
-            Write-Host " [REMOVED]" -ForegroundColor Green
-
-            foreach ($patternIndex in $candidate.PatternIndexes) {
-                $patternResults[$patternIndex].Removed++
-            }
-        }
-        catch {
-            $failedUnique++
-            Write-Host " [FAILED]" -ForegroundColor Red
-            Write-Log -msg "Removing $($cfg.LogPrefix) '$($candidate.Name)' failed: $($_.Exception.Message)"
-
-            foreach ($patternIndex in $candidate.PatternIndexes) {
-                $patternResults[$patternIndex].Failed++
-            }
-        }
-    }
-
-    Write-Log -msg "$PackageType summary: $($inventory.Count) objects enumerated; $($candidates.Count) unique matches; $removedUnique removed; $failedUnique failed."
-}
+# Windows package removal is handled by the inventory/catalog/profile workflow below.
 
 # Resolve bundled AppX data files. When the script is launched without its
 # repository folder (for example through irm | iex), cache the files locally.
@@ -1888,6 +1760,511 @@ function Show-CapabilitiesSelectionDialog {
     finally { $form.Dispose() }
 }
 
+
+# Resolve bundled Windows package data files. Repository checkouts use local files;
+# standalone script launches cache the data for this run from the package feature branch.
+function Resolve-WindowsPackageDataFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RelativePath)
+
+    $localPath = Join-Path -Path $scriptDirectory -ChildPath $RelativePath
+    if (Test-Path -LiteralPath $localPath -PathType Leaf) {
+        return (Get-Item -LiteralPath $localPath).FullName
+    }
+
+    $cacheRoot = Join-Path -Path (Join-Path -Path $script:WIDRoot -ChildPath "WindowsPackageData") -ChildPath $runId
+    $cachePath = Join-Path -Path $cacheRoot -ChildPath $RelativePath
+    $cacheDirectory = Split-Path -Path $cachePath -Parent
+    New-Item -ItemType Directory -Path $cacheDirectory -Force -ErrorAction Stop | Out-Null
+    $relativeUrlPath = $RelativePath -replace "\\", "/"
+
+    foreach ($ref in @("feature/windows-package-keep-profile", "main")) {
+        $url = "https://raw.githubusercontent.com/YAGOPOP/Windows-ISO-Debloater/$ref/$relativeUrlPath"
+        $downloadPath = "$cachePath.download"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $downloadPath -UseBasicParsing -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) {
+                throw "Download completed without creating the expected file."
+            }
+            Move-Item -LiteralPath $downloadPath -Destination $cachePath -Force -ErrorAction Stop
+            Write-Log -msg "Downloaded Windows package data file '$RelativePath' from repository ref '$ref'."
+            return $cachePath
+        }
+        catch {
+            Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
+            Write-Log -msg "Unable to download Windows package data file '$RelativePath' from '$ref': $($_.Exception.Message)"
+        }
+    }
+
+    throw "Windows package data file '$RelativePath' was not found locally and could not be downloaded."
+}
+
+function Resolve-WindowsPackagesMode {
+    [CmdletBinding()]
+    param([string]$RequestedMode, [string]$ProfilePath)
+
+    if ($RequestedMode) { return $RequestedMode }
+    if ($ProfilePath) { return "CustomProfile" }
+    if ($noPrompt) { return "Recommended" }
+
+    Write-Host ([Environment]::NewLine + "Windows package selection mode:") -ForegroundColor Cyan
+    Write-Host "  [1] Recommended profile (remove known optional Installed packages; preserve unknown packages)"
+    Write-Host "  [2] Interactive selection (choose what to keep)"
+    Write-Host "  [3] Custom profile (load a JSON keep profile)"
+    do {
+        $choice = Read-Host "Select mode [1]"
+        if ([string]::IsNullOrWhiteSpace($choice) -or $choice -eq "1") { return "Recommended" }
+        if ($choice -eq "2") { return "Interactive" }
+        if ($choice -eq "3") { return "CustomProfile" }
+        Write-Warning "Enter 1, 2, or 3."
+    } while ($true)
+}
+
+function Select-WindowsPackageProfileFile {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.InitialDirectory = $scriptDirectory
+    $dialog.Filter = "Windows package profiles (*.json)|*.json|All files (*.*)|*.*"
+    $dialog.Title = "Select Windows package keep profile"
+    $dialog.CheckFileExists = $true
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dialog.FileName }
+        return $null
+    }
+    finally { $dialog.Dispose() }
+}
+
+function Show-WindowsPackageSelectionDialog {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object[]]$Items)
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Windows ISO Debloater - Windows package selection"
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.Size = New-Object System.Drawing.Size(940, 660)
+    $form.MinimumSize = New-Object System.Drawing.Size(780, 520)
+    $form.ShowInTaskbar = $true
+
+    $description = New-Object System.Windows.Forms.Label
+    $description.Location = New-Object System.Drawing.Point(12, 12)
+    $description.Size = New-Object System.Drawing.Size(900, 48)
+    $description.Text = "Checked packages will be kept. Only catalogued optional packages with Installed records can be removed. Unknown packages and non-Installed package states are always preserved."
+    $form.Controls.Add($description)
+
+    $list = New-Object System.Windows.Forms.CheckedListBox
+    $list.Location = New-Object System.Drawing.Point(12, 66)
+    $list.Size = New-Object System.Drawing.Size(900, 470)
+    $list.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $list.CheckOnClick = $true
+    $list.IntegralHeight = $false
+    $list.Tag = $Items
+
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $item = $Items[$i]
+        $kind = if ($item.Protected) { "PROTECTED" } else { $item.Category }
+        $releaseText = if ($item.ReleaseTypes.Count -gt 0) { $item.ReleaseTypes -join ", " } else { "Release type unavailable" }
+        $displayText = "{0}  |  {1}  |  {2} Installed record(s)  |  {3}" -f $item.Name, $kind, $item.PackageNames.Count, $releaseText
+        [void]$list.Items.Add($displayText)
+        $defaultChecked = [bool]($item.Protected -or $item.DefaultKeep)
+        $list.SetItemChecked($i, $defaultChecked)
+    }
+
+    $list.add_ItemCheck({
+        param($sender, $eventArgs)
+        $entry = $sender.Tag[$eventArgs.Index]
+        if ($entry.Protected -and $eventArgs.NewValue -eq [System.Windows.Forms.CheckState]::Unchecked) {
+            $eventArgs.NewValue = [System.Windows.Forms.CheckState]::Checked
+        }
+    })
+    $form.Controls.Add($list)
+
+    $keepAll = New-Object System.Windows.Forms.Button
+    $keepAll.Text = "Keep all"
+    $keepAll.Location = New-Object System.Drawing.Point(12, 548)
+    $keepAll.Size = New-Object System.Drawing.Size(100, 30)
+    $keepAll.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $keepAll.Tag = $list
+    $keepAll.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        for ($index = 0; $index -lt $targetList.Items.Count; $index++) { $targetList.SetItemChecked($index, $true) }
+    })
+    $form.Controls.Add($keepAll)
+
+    $recommended = New-Object System.Windows.Forms.Button
+    $recommended.Text = "Recommended"
+    $recommended.Location = New-Object System.Drawing.Point(120, 548)
+    $recommended.Size = New-Object System.Drawing.Size(115, 30)
+    $recommended.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $recommended.Tag = $list
+    $recommended.Add_Click({
+        param($sender, $eventArgs)
+        $targetList = $sender.Tag
+        $entries = $targetList.Tag
+        for ($index = 0; $index -lt $entries.Count; $index++) {
+            $entry = $entries[$index]
+            $keep = [bool]($entry.Protected -or $entry.DefaultKeep)
+            $targetList.SetItemChecked($index, $keep)
+        }
+    })
+    $form.Controls.Add($recommended)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = "OK"
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $ok.Location = New-Object System.Drawing.Point(728, 548)
+    $ok.Size = New-Object System.Drawing.Size(85, 30)
+    $ok.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($ok)
+
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = "Cancel"
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $cancel.Location = New-Object System.Drawing.Point(827, 548)
+    $cancel.Size = New-Object System.Drawing.Size(85, 30)
+    $cancel.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $form.Controls.Add($cancel)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+
+    try {
+        if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+
+        $keepIds = @()
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            if ($list.GetItemChecked($i)) { $keepIds += [string]$Items[$i].Id }
+        }
+
+        $savedProfilePath = $null
+        $saveChoice = [System.Windows.Forms.MessageBox]::Show(
+            $form,
+            "Save this selection as a reusable Windows package profile?",
+            "Save Windows package profile",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+        if ($saveChoice -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
+            $saveDialog.InitialDirectory = $scriptDirectory
+            $saveDialog.Filter = "Windows package profiles (*.json)|*.json"
+            $saveDialog.Title = "Save Windows package keep profile"
+            $saveDialog.FileName = "WindowsPackages-Custom.json"
+            $saveDialog.DefaultExt = "json"
+            $saveDialog.AddExtension = $true
+            $saveDialog.OverwritePrompt = $true
+            try {
+                if ($saveDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                    $savedProfilePath = $saveDialog.FileName
+                    $knownIds = @($Items | ForEach-Object { [string]$_.Id })
+                    $keptKnownIds = @($keepIds | Where-Object { $knownIds -contains $_ })
+                    $removeAllKnown = ($knownIds.Count -gt 0 -and $keptKnownIds.Count -eq 0)
+
+                    [PSCustomObject]@{
+                        SchemaVersion = 1
+                        Name = [System.IO.Path]::GetFileNameWithoutExtension($savedProfilePath)
+                        Keep = @($keepIds | Sort-Object)
+                        RemoveAllKnown = $removeAllKnown
+                    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $savedProfilePath -Encoding UTF8
+                }
+            }
+            finally { $saveDialog.Dispose() }
+        }
+
+        return [PSCustomObject]@{
+            Keep = @($keepIds)
+            SavedProfilePath = $savedProfilePath
+        }
+    }
+    finally { $form.Dispose() }
+}
+
+function Invoke-WindowsPackageRemovalWorkflow {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$MountPath, [string]$Language)
+
+    try {
+        Write-Host ([Environment]::NewLine + "[INFO] Inventorying Windows packages...") -ForegroundColor Cyan
+        Write-Log -msg "Inventorying Windows packages"
+
+        $allPackages = @(Get-WindowsPackage -Path $MountPath -ErrorAction Stop)
+        $installedPackages = @($allPackages | Where-Object { ([string]$_.PackageState).Trim() -ieq "Installed" })
+        $nonInstalledPackages = @($allPackages | Where-Object { ([string]$_.PackageState).Trim() -ine "Installed" })
+        Write-Log -msg "Windows package inventory contains $($allPackages.Count) records; $($installedPackages.Count) Installed; $($nonInstalledPackages.Count) in other states."
+
+        if ($allPackages.Count -eq 0) {
+            Write-Host "  No Windows package records were returned by DISM." -ForegroundColor Yellow
+            Write-Log -msg "Windows package inventory was empty; package removal skipped."
+            return $true
+        }
+
+        $catalogPath = Resolve-WindowsPackageDataFile -RelativePath "Data/WindowsPackageCatalog.json"
+        $catalogDocument = Get-Content -LiteralPath $catalogPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($catalogDocument.SchemaVersion -ne 1 -or $null -eq $catalogDocument.PSObject.Properties["Packages"]) {
+            throw "Unsupported or invalid Windows package catalog schema in '$catalogPath'."
+        }
+
+        $catalogById = @{}
+        foreach ($catalogItem in @($catalogDocument.Packages)) {
+            if ([string]::IsNullOrWhiteSpace([string]$catalogItem.Id) -or
+                [string]::IsNullOrWhiteSpace([string]$catalogItem.Name) -or
+                $null -eq $catalogItem.NamePatterns -or @($catalogItem.NamePatterns).Count -eq 0) {
+                throw "Windows package catalog contains an entry without Id, Name, or NamePatterns."
+            }
+
+            $id = [string]$catalogItem.Id
+            if ($catalogById.ContainsKey($id)) { throw "Duplicate Windows package catalog Id '$id'." }
+            $catalogById[$id] = $catalogItem
+        }
+
+        $groups = @{}
+        $unknownInstalled = 0
+        $invalidRecords = 0
+        $ambiguousInstalled = 0
+        $nonInstalledStates = @{}
+
+        foreach ($package in $allPackages) {
+            $packageName = [string]$package.PackageName
+            $packageState = ([string]$package.PackageState).Trim()
+            if ([string]::IsNullOrWhiteSpace($packageName) -or [string]::IsNullOrWhiteSpace($packageState)) {
+                $invalidRecords++
+                Write-Log -msg "Preserving a Windows package record with missing PackageName or PackageState."
+                continue
+            }
+
+            if ($packageState -ine "Installed") {
+                if (-not $nonInstalledStates.ContainsKey($packageState)) { $nonInstalledStates[$packageState] = 0 }
+                $nonInstalledStates[$packageState]++
+            }
+
+            $matchedCatalog = @()
+            foreach ($catalogItem in @($catalogDocument.Packages)) {
+                $matched = $false
+                foreach ($patternTemplate in @($catalogItem.NamePatterns)) {
+                    $pattern = ([string]$patternTemplate).Replace("{Language}", [string]$Language)
+                    if ($packageName -like $pattern) {
+                        $matched = $true
+                        break
+                    }
+                }
+                if ($matched) { $matchedCatalog += $catalogItem }
+            }
+
+            if ($matchedCatalog.Count -gt 1) {
+                if ($packageState -ieq "Installed") { $ambiguousInstalled++ }
+                Write-Log -msg "Windows package '$packageName' matched multiple catalog entries; preserving it as ambiguous."
+                continue
+            }
+            if ($matchedCatalog.Count -eq 0) {
+                if ($packageState -ieq "Installed") { $unknownInstalled++ }
+                continue
+            }
+            if ($packageState -ine "Installed") {
+                Write-Log -msg "Preserving catalogued Windows package '$packageName' because its state is '$packageState', not Installed."
+                continue
+            }
+
+            $catalogItem = $matchedCatalog[0]
+            $logicalId = [string]$catalogItem.Id
+            if (-not $groups.ContainsKey($logicalId)) {
+                $groups[$logicalId] = [PSCustomObject]@{
+                    Id = $logicalId
+                    Name = [string]$catalogItem.Name
+                    Category = if ([string]::IsNullOrWhiteSpace([string]$catalogItem.Category)) { "Other" } else { [string]$catalogItem.Category }
+                    Description = [string]$catalogItem.Description
+                    IsKnown = $true
+                    DefaultKeep = [bool]$catalogItem.DefaultKeep
+                    Protected = [bool]$catalogItem.Protected
+                    PackageNames = @()
+                    ReleaseTypes = @()
+                }
+            }
+
+            if ($groups[$logicalId].PackageNames -notcontains $packageName) {
+                $groups[$logicalId].PackageNames += $packageName
+            }
+            $releaseType = [string]$package.ReleaseType
+            if (-not [string]::IsNullOrWhiteSpace($releaseType) -and $groups[$logicalId].ReleaseTypes -notcontains $releaseType) {
+                $groups[$logicalId].ReleaseTypes += $releaseType
+            }
+        }
+
+        $stateSummary = @($nonInstalledStates.Keys | Sort-Object | ForEach-Object { "$_=$($nonInstalledStates[$_])" }) -join ", "
+        if (-not $stateSummary) { $stateSummary = "none" }
+
+        Write-Host ([Environment]::NewLine + "[INFO] Windows package inventory") -ForegroundColor Cyan
+        Write-Host "  Records: $($allPackages.Count); Installed: $($installedPackages.Count); other states: $($nonInstalledPackages.Count) ($stateSummary)" -ForegroundColor DarkGray
+        Write-Host "  Unknown Installed records preserved: $unknownInstalled; ambiguous Installed records preserved: $ambiguousInstalled; invalid records preserved: $invalidRecords." -ForegroundColor DarkGray
+        Write-Log -msg "Windows package inventory summary: $($allPackages.Count) total; $($installedPackages.Count) Installed; other states: $stateSummary; $unknownInstalled unknown Installed; $ambiguousInstalled ambiguous Installed; $invalidRecords invalid."
+
+        if ($groups.Count -eq 0) {
+            Write-Host "  No catalogued Installed Windows packages are eligible for removal." -ForegroundColor Yellow
+            Write-Log -msg "No catalogued Installed Windows package groups found; removal skipped."
+            return $true
+        }
+
+        $mode = Resolve-WindowsPackagesMode -RequestedMode $WindowsPackagesMode -ProfilePath $WindowsPackagesProfilePath
+        $profileName = $mode
+        $keepIds = @()
+
+        if ($mode -eq "Interactive") {
+            $selectionItems = @($groups.Values | Sort-Object Category, Name)
+            $selection = Show-WindowsPackageSelectionDialog -Items $selectionItems
+            if ($null -eq $selection) {
+                Write-Host "  Windows package selection cancelled; no packages were removed." -ForegroundColor Yellow
+                Write-Log -msg "Interactive Windows package selection cancelled."
+                return $false
+            }
+            $keepIds = @($selection.Keep)
+            if ($selection.SavedProfilePath) {
+                Write-Host "  Saved Windows package profile: $($selection.SavedProfilePath)" -ForegroundColor Green
+                Write-Log -msg "Saved Windows package profile: $($selection.SavedProfilePath)"
+            }
+            $profileName = "Interactive selection"
+        }
+        else {
+            if ($mode -eq "Recommended") {
+                $profilePath = Resolve-WindowsPackageDataFile -RelativePath "Profiles/WindowsPackages/Recommended.json"
+            }
+            elseif ($mode -eq "CustomProfile") {
+                $profilePath = $WindowsPackagesProfilePath
+                if (-not $profilePath) { $profilePath = Select-WindowsPackageProfileFile }
+                if (-not $profilePath) {
+                    Write-Host "  No Windows package profile selected; no packages were removed." -ForegroundColor Yellow
+                    Write-Log -msg "Custom Windows package profile selection cancelled."
+                    return $false
+                }
+                if (-not [System.IO.Path]::IsPathRooted($profilePath)) {
+                    $profilePath = Join-Path -Path (Get-Location).Path -ChildPath $profilePath
+                }
+                $profilePath = (Resolve-Path -LiteralPath $profilePath -ErrorAction Stop).Path
+            }
+            else {
+                throw "Unsupported Windows package mode '$mode'."
+            }
+
+            $profile = Get-Content -LiteralPath $profilePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($profile.SchemaVersion -ne 1 -or $null -eq $profile.PSObject.Properties["Keep"]) {
+                throw "Windows package profile '$profilePath' must use SchemaVersion 1 and contain a Keep array."
+            }
+
+            $keepIds = @($profile.Keep | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $availableCatalogIds = @($groups.Values | ForEach-Object { [string]$_.Id } | Sort-Object -Unique)
+            $availableKeepIds = @($keepIds | Where-Object { $availableCatalogIds -contains $_ })
+            if ($mode -eq "CustomProfile" -and $availableCatalogIds.Count -gt 0 -and $availableKeepIds.Count -eq 0 -and -not [bool]$profile.RemoveAllKnown) {
+                throw "Windows package profile keeps no catalogued package present in this image. Add RemoveAllKnown=true to explicitly allow removing every known optional package."
+            }
+
+            foreach ($id in $keepIds) {
+                if (-not $catalogById.ContainsKey([string]$id)) {
+                    throw "Windows package profile contains unknown catalog ID '$id'. Check the ID against Data/WindowsPackageCatalog.json."
+                }
+            }
+            $profileName = if ($profile.Name) { [string]$profile.Name } else { $mode }
+        }
+
+        $keepLookup = @{}
+        foreach ($id in $keepIds) { $keepLookup[[string]$id] = $true }
+
+        $removalPlan = @()
+        $keptCount = 0
+        foreach ($group in $groups.Values) {
+            $shouldRemove = (-not $keepLookup.ContainsKey([string]$group.Id)) -and (-not $group.Protected)
+            if ($shouldRemove) { $removalPlan += $group } else { $keptCount++ }
+        }
+
+        $packageInstancesToRemove = 0
+        foreach ($group in $removalPlan) { $packageInstancesToRemove += $group.PackageNames.Count }
+
+        Write-Host ([Environment]::NewLine + "[INFO] Windows package profile: $profileName") -ForegroundColor Cyan
+        Write-Host "  Plan: keep $keptCount logical packages; remove $($removalPlan.Count) logical packages ($packageInstancesToRemove Installed package records)." -ForegroundColor DarkGray
+        Write-Log -msg "Windows package profile '$profileName': $($groups.Count) catalogued Installed logical packages; $keptCount kept; $($removalPlan.Count) selected for removal; $packageInstancesToRemove Installed records."
+
+        if ($removalPlan.Count -eq 0) {
+            Write-Host "  No Windows packages are selected for removal." -ForegroundColor Green
+            Write-Log -msg "Windows package removal plan is empty."
+            return $true
+        }
+
+        Write-Host ([Environment]::NewLine + "  Windows package removal preview:") -ForegroundColor Yellow
+        foreach ($group in @($removalPlan | Sort-Object Category, Name)) {
+            $releaseText = if ($group.ReleaseTypes.Count -gt 0) { $group.ReleaseTypes -join ", " } else { "Release type unavailable" }
+            Write-Host ("    - {0} ({1} Installed record(s); {2})" -f $group.Name, $group.PackageNames.Count, $releaseText)
+        }
+
+        if (-not $noPrompt) {
+            $confirm = Get-Confirmation -Question "Apply this Windows package removal plan?" -DefaultValue $true -Description "$($removalPlan.Count) logical packages / $packageInstancesToRemove Installed records will be removed"
+            if (-not $confirm) {
+                Write-Host "  Windows package removal skipped by user." -ForegroundColor Yellow
+                Write-Log -msg "Windows package removal plan declined by user."
+                return $false
+            }
+        }
+
+        $removedGroups = 0
+        $partialGroups = 0
+        $failedGroups = 0
+        $removedRecords = 0
+        $failedRecords = 0
+        $orderedPlan = @($removalPlan | Sort-Object Category, Name)
+
+        for ($index = 0; $index -lt $orderedPlan.Count; $index++) {
+            $group = $orderedPlan[$index]
+            $counter = "[{0}/{1}]" -f ($index + 1), $orderedPlan.Count
+            Write-Host ("  {0} {1}" -f $counter, $group.Name) -NoNewline
+
+            $groupFailures = 0
+            $lastFailureMessage = $null
+            foreach ($packageName in @($group.PackageNames | Sort-Object)) {
+                try {
+                    Invoke-DismFailsafe {
+                        Remove-WindowsPackage -Path $MountPath -PackageName $packageName -ErrorAction Stop
+                    } {
+                        & dism.exe "/Image:$MountPath" "/Remove-Package" "/PackageName:$packageName"
+                    }
+                    $removedRecords++
+                    Write-Log -msg "Removed Windows package '$($group.Name)' (internal identity '$packageName')."
+                }
+                catch {
+                    $groupFailures++
+                    $failedRecords++
+                    $lastFailureMessage = $_.Exception.Message
+                    Write-Log -msg "Failed to remove Windows package '$($group.Name)' (internal identity '$packageName'): $lastFailureMessage"
+                }
+            }
+
+            if ($groupFailures -eq 0) {
+                $removedGroups++
+                Write-Host " [REMOVED]" -ForegroundColor Green
+            }
+            elseif ($groupFailures -lt $group.PackageNames.Count) {
+                $partialGroups++
+                $shortFailure = ($lastFailureMessage -replace '\s+', ' ').Trim()
+                if ($shortFailure.Length -gt 110) { $shortFailure = $shortFailure.Substring(0, 107) + "..." }
+                Write-Host (" [PARTIAL: {0}]" -f $shortFailure) -ForegroundColor Yellow
+            }
+            else {
+                $failedGroups++
+                $shortFailure = ($lastFailureMessage -replace '\s+', ' ').Trim()
+                if ($shortFailure.Length -gt 110) { $shortFailure = $shortFailure.Substring(0, 107) + "..." }
+                Write-Host (" [FAILED: {0}]" -f $shortFailure) -ForegroundColor Red
+            }
+        }
+
+        Write-Host ([Environment]::NewLine + ("[INFO] Windows package result: {0} groups removed; {1} partial; {2} failed; {3} package records removed; {4} failed." -f $removedGroups, $partialGroups, $failedGroups, $removedRecords, $failedRecords)) -ForegroundColor Cyan
+        Write-Log -msg "Windows package removal summary: $removedGroups groups removed; $partialGroups partial; $failedGroups failed; $removedRecords records removed; $failedRecords records failed."
+        return ($failedGroups -eq 0 -and $partialGroups -eq 0)
+    }
+    catch {
+        Write-Host "[ERROR] Windows package workflow failed; package removal was not completed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log -msg "Windows package workflow failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+
 function Invoke-CapabilityRemovalWorkflow {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$MountPath, [string]$Language)
@@ -2187,10 +2564,6 @@ function Invoke-CapabilityRemovalWorkflow {
 }
 
 
-$allPatterns = $windowsPackagesToRemove
-$maxLength = ($allPatterns | ForEach-Object { $_.TrimEnd('*').Length } | Measure-Object -Maximum).Maximum
-$statusColumn = $maxLength + 18
-
 # Remove AppX applications using an inventory-driven keep profile.
 if ($DoAppxRemove) {
     Invoke-AppxRemovalWorkflow -MountPath $installMountDir | Out-Null
@@ -2205,11 +2578,11 @@ if ($DoCapabilitiesRemove) {
     Write-Log -msg "Skipped Windows capability removal"
 }
 
-# Low-level CBS package removal is a separate opt-in workflow. Its legacy matcher is unchanged.
+# Windows Packages use their own inventory/catalog/keep-profile workflow.
 if ($DoWindowsPackagesRemove) {
-    Remove-Packages -Patterns $windowsPackagesToRemove -SectionTitle "Removing selected Windows packages:" -PackageType "WindowsPackage" -MountPath $installMountDir -StartIndex 1 -TotalCount $windowsPackagesToRemove.Count -StatusColumn $statusColumn
+    Invoke-WindowsPackageRemovalWorkflow -MountPath $installMountDir -Language $langCode | Out-Null
 } else {
-    Write-Log -msg "Skipped low-level Windows package removal"
+    Write-Log -msg "Skipped Windows package removal"
 }
 
 
@@ -2436,6 +2809,8 @@ reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | W
 Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 
 # Modify registry settings
+# Keep status alignment independent from package inventory and profiles.
+$statusColumn = 88
 Write-Host ("`n[INFO] Performing Registry Tweaks...") -ForegroundColor Cyan
 Write-Log -msg "Performing Registry Tweaks"
 

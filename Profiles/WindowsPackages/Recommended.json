@@ -1,0 +1,9 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Recommended",
+  "Description": "Removes known optional packages from the previous package list, while preserving Windows Hello Face and all unknown or non-Installed package records.",
+  "Keep": [
+    "windows-hello-face"
+  ],
+  "RemoveAllKnown": false
+}

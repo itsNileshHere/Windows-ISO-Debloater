@@ -3221,6 +3221,7 @@ if ($DoDriverIntegrate) {
     $driverZipPath = Join-Path -Path $driverTempPath -ChildPath 'drivers.zip'
     $driverExtractPath = Join-Path -Path $driverTempPath -ChildPath 'extracted'
     $DriverURL = "https://github.com/itsNileshHere/Windows-ISO-Debloater/archive/refs/heads/main.zip"
+    $bootImageMounted = $false
 
     try {
         Test-InternetConnection | Out-Null
@@ -3268,7 +3269,6 @@ if ($DoDriverIntegrate) {
         $bootMountDir = Join-Path -Path $script:WorkRoot -ChildPath 'mountdir\bootWIM'
         New-Item -ItemType Directory -Path $bootMountDir -Force -ErrorAction Stop | Out-Null
 
-        $bootImageMounted = $false
         $bootDriverAddSucceeded = $false
         try {
             Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
@@ -3320,6 +3320,30 @@ if ($DoDriverIntegrate) {
         if (Test-Path -LiteralPath $driverTempPath) {
             Remove-Item -LiteralPath $driverTempPath -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
         }
+    }
+
+    # Never continue ISO creation while a boot.wim DISM mount is still registered.
+    if ($bootImageMounted) {
+        Write-Host "[ERROR] boot.wim could not be unmounted. Aborting ISO creation and preserving the workspace for recovery." -ForegroundColor Red
+        Write-Log -msg "boot.wim remains mounted after driver integration failure; aborting ISO creation."
+
+        try {
+            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
+        }
+        catch {
+            Write-Log -msg "Failed to discard the installation image after boot.wim mount recovery failed: $_"
+        }
+
+        try {
+            Dismount-DiskImage -ImagePath $isoFilePath -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Write-Log -msg "Failed to dismount the source ISO after boot.wim mount recovery failed: $_"
+        }
+
+        Write-Log -msg "Workspace preserved at '$script:WorkRoot' because a DISM mount may still be registered."
+        Pause
+        Exit 1
     }
 }
 else {

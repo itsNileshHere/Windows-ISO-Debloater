@@ -23,7 +23,10 @@
     "webp-image-extension",
     "windows-terminal",
     "windows-app-runtime-main",
-    "realtek-audio-control"
+    "realtek-audio-control",
+    "ai-manager",
+    "office-actions-server",
+    "office-push-notification-utility"
   ],
   "RemoveAllKnown": false
 }

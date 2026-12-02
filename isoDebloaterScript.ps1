@@ -2809,6 +2809,8 @@ reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | W
 Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 
 # Modify registry settings
+# Keep status alignment independent from package inventory and profiles.
+$statusColumn = 88
 Write-Host ("`n[INFO] Performing Registry Tweaks...") -ForegroundColor Cyan
 Write-Log -msg "Performing Registry Tweaks"
 

@@ -3222,6 +3222,8 @@ if ($DoDriverIntegrate) {
     $driverExtractPath = Join-Path -Path $driverTempPath -ChildPath 'extracted'
     $DriverURL = "https://github.com/itsNileshHere/Windows-ISO-Debloater/archive/refs/heads/main.zip"
     $bootImageMounted = $false
+    $driverChangesStarted = $false
+    $driverIntegrationRequiresAbort = $false
 
     try {
         Test-InternetConnection | Out-Null
@@ -3257,6 +3259,10 @@ if ($DoDriverIntegrate) {
             throw "Driver folder was not found at '$driverSourcePath'."
         }
         Write-Log -msg "Driver source path verified: $driverSourcePath"
+
+        # Once servicing changes start, any later failure must abort ISO creation
+        # rather than exporting an image with only part of the driver integration.
+        $driverChangesStarted = $true
 
         # Add drivers to install.wim
         Write-Host "  - Adding drivers to install.wim..." -ForegroundColor DarkGray
@@ -3313,8 +3319,11 @@ if ($DoDriverIntegrate) {
         Write-Log -msg "Driver integration completed"
     }
     catch {
-        Write-Host "Driver integration failed - continuing without completing driver integration" -ForegroundColor Red
+        Write-Host "Driver integration failed" -ForegroundColor Red
         Write-Log -msg "Driver integration failed: $_"
+        if ($driverChangesStarted) {
+            $driverIntegrationRequiresAbort = $true
+        }
     }
     finally {
         if (Test-Path -LiteralPath $driverTempPath) {
@@ -3322,26 +3331,38 @@ if ($DoDriverIntegrate) {
         }
     }
 
-    # Never continue ISO creation while a boot.wim DISM mount is still registered.
-    if ($bootImageMounted) {
-        Write-Host "[ERROR] boot.wim could not be unmounted. Aborting ISO creation and preserving the workspace for recovery." -ForegroundColor Red
-        Write-Log -msg "boot.wim remains mounted after driver integration failure; aborting ISO creation."
+    # Do not export the image if driver servicing failed after modifications began,
+    # or if DISM could not release the boot.wim mount.
+    if ($bootImageMounted -or $driverIntegrationRequiresAbort) {
+        Write-Host "[ERROR] Driver integration left the image in an uncertain state. Aborting ISO creation." -ForegroundColor Red
+        Write-Log -msg "Driver integration requires abort; boot.wim mounted: $bootImageMounted; driver servicing started: $driverChangesStarted."
 
         try {
             Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
         }
         catch {
-            Write-Log -msg "Failed to discard the installation image after boot.wim mount recovery failed: $_"
+            Write-Log -msg "Failed to discard the installation image after driver integration failure: $_"
         }
 
         try {
             Dismount-DiskImage -ImagePath $isoFilePath -ErrorAction Stop | Out-Null
         }
         catch {
-            Write-Log -msg "Failed to dismount the source ISO after boot.wim mount recovery failed: $_"
+            Write-Log -msg "Failed to dismount the source ISO after driver integration failure: $_"
         }
 
-        Write-Log -msg "Workspace preserved at '$script:WorkRoot' because a DISM mount may still be registered."
+        if ($bootImageMounted) {
+            Write-Log -msg "Workspace preserved at '$script:WorkRoot' because a boot.wim DISM mount may still be registered."
+        }
+        else {
+            try {
+                Remove-TempFiles
+            }
+            catch {
+                Write-Log -msg "Failed to clean the workspace after discarding the installation image: $_"
+            }
+        }
+
         Pause
         Exit 1
     }

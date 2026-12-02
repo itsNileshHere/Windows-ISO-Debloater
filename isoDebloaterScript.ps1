@@ -3577,7 +3577,7 @@ else {
             FileSystemsToCreate = 4
             UDFRevision = 0x102
             FreeMediaBlocks = 0
-            VolumeName = $ISOFileName
+            VolumeName = $isoVolumeLabel
         }
         $comObjects += $FSImage
 

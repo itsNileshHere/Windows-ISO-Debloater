@@ -8,7 +8,21 @@
     "photos",
     "windows-alarms",
     "windows-security",
-    "xbox-identity-provider"
+    "xbox-identity-provider",
+    "av1-video-extension",
+    "avc-encoder-video-extension",
+    "app-installer",
+    "edge",
+    "heif-image-extension",
+    "hevc-video-extension",
+    "mpeg2-video-extension",
+    "raw-image-extension",
+    "screen-sketch",
+    "vp9-video-extension",
+    "web-media-extensions",
+    "webp-image-extension",
+    "windows-terminal",
+    "windows-app-runtime-main"
   ],
   "RemoveAllKnown": false
 }

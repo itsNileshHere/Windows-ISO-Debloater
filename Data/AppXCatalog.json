@@ -595,6 +595,204 @@
       "Description": "Xbox title-callable UI",
       "DefaultKeep": false,
       "Protected": false
+    },
+    {
+      "Id": "ai-manager",
+      "Name": "AI Manager",
+      "DisplayNames": [
+        "aimgr"
+      ],
+      "Category": "AI",
+      "Description": "Windows AI Manager package for AI-related features",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "av1-video-extension",
+      "Name": "AV1 Video Extension",
+      "DisplayNames": [
+        "Microsoft.AV1VideoExtension"
+      ],
+      "Category": "Media",
+      "Description": "AV1 video decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "avc-encoder-video-extension",
+      "Name": "AVC Encoder Video Extension",
+      "DisplayNames": [
+        "Microsoft.AVCEncoderVideoExtension"
+      ],
+      "Category": "Media",
+      "Description": "H.264/AVC video encoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "app-installer",
+      "Name": "App Installer",
+      "DisplayNames": [
+        "Microsoft.DesktopAppInstaller"
+      ],
+      "Category": "System",
+      "Description": "Installs MSIX packages and provides WinGet",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "edge",
+      "Name": "Microsoft Edge",
+      "DisplayNames": [
+        "Microsoft.MicrosoftEdge.Stable"
+      ],
+      "Category": "Browser",
+      "Description": "Microsoft Edge browser package",
+      "DefaultKeep": false,
+      "Protected": false
+    },
+    {
+      "Id": "heif-image-extension",
+      "Name": "HEIF Image Extension",
+      "DisplayNames": [
+        "Microsoft.HEIFImageExtension"
+      ],
+      "Category": "Media",
+      "Description": "HEIF/HEIC image decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "hevc-video-extension",
+      "Name": "HEVC Video Extension",
+      "DisplayNames": [
+        "Microsoft.HEVCVideoExtension"
+      ],
+      "Category": "Media",
+      "Description": "HEVC/H.265 video decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "mpeg2-video-extension",
+      "Name": "MPEG-2 Video Extension",
+      "DisplayNames": [
+        "Microsoft.MPEG2VideoExtension"
+      ],
+      "Category": "Media",
+      "Description": "MPEG-2 video decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "office-actions-server",
+      "Name": "Office Actions Server",
+      "DisplayNames": [
+        "Microsoft.Office.ActionsServer"
+      ],
+      "Category": "Productivity",
+      "Description": "Background action handler for Microsoft Office apps",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "office-push-notification-utility",
+      "Name": "Office Push Notification Utility",
+      "DisplayNames": [
+        "Microsoft.OfficePushNotificationUtility"
+      ],
+      "Category": "Productivity",
+      "Description": "Push notification support for Microsoft Office apps",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "raw-image-extension",
+      "Name": "Raw Image Extension",
+      "DisplayNames": [
+        "Microsoft.RawImageExtension"
+      ],
+      "Category": "Media",
+      "Description": "RAW camera image decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "screen-sketch",
+      "Name": "Snipping Tool",
+      "DisplayNames": [
+        "Microsoft.ScreenSketch"
+      ],
+      "Category": "Utilities",
+      "Description": "Screenshots and screen recording",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "vp9-video-extension",
+      "Name": "VP9 Video Extensions",
+      "DisplayNames": [
+        "Microsoft.VP9VideoExtensions"
+      ],
+      "Category": "Media",
+      "Description": "VP9 video decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "web-media-extensions",
+      "Name": "Web Media Extensions",
+      "DisplayNames": [
+        "Microsoft.WebMediaExtensions"
+      ],
+      "Category": "Media",
+      "Description": "Web media format playback support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "webp-image-extension",
+      "Name": "WebP Image Extension",
+      "DisplayNames": [
+        "Microsoft.WebpImageExtension"
+      ],
+      "Category": "Media",
+      "Description": "WebP image decoding support",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "windows-terminal",
+      "Name": "Windows Terminal",
+      "DisplayNames": [
+        "Microsoft.WindowsTerminal"
+      ],
+      "Category": "Utilities",
+      "Description": "Modern command-line terminal",
+      "DefaultKeep": true,
+      "Protected": false
+    },
+    {
+      "Id": "windows-app-runtime-main",
+      "Name": "Windows App Runtime (Main)",
+      "DisplayNames": [
+        "MicrosoftCorporationII.WinAppRuntime.Main.1.8"
+      ],
+      "Category": "System",
+      "Description": "Windows App SDK runtime components used by packaged apps",
+      "DefaultKeep": true,
+      "Protected": true
+    },
+    {
+      "Id": "realtek-audio-control",
+      "Name": "Realtek Audio Control",
+      "DisplayNames": [
+        "RealtekSemiconductorCorp.RealtekAudioControl"
+      ],
+      "Category": "Hardware",
+      "Description": "Realtek audio device settings and enhancements",
+      "DefaultKeep": true,
+      "Protected": false
     }
   ]
 }

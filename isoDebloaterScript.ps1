@@ -957,14 +957,14 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
-$DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $false -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
-$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $true -Question "Remove optional Windows capabilities?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
+$DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $true -Question "Set Netherlands as the default OOBE region?" -Description "Default: No. Sets the OOBE default location to Netherlands (GeoID 176)."
+$DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $false -Question "Remove optional Windows capabilities?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
 $DoWindowsPackagesRemove = Get-ParameterValue -ParameterValue $WindowsPackagesRemove -DefaultValue $false -Question "Remove optional Windows packages?" -Description "Default: No. Uses a package keep profile; only known Installed packages are eligible for removal."
 $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
-    $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $false -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
+    $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $true -Question "Remove optional AI components?" -Description "Default: No. Removes provisioned AI apps and applies related app restrictions."
 }
-$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $false -Question "Bypass Windows Setup hardware checks?" -Description "Default: No. Optional LabConfig overrides; hardware remains unsupported if it does not meet requirements."
+$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $true -Question "Bypass Windows Setup hardware checks?" -Description "Default: No. Optional LabConfig overrides; hardware remains unsupported if it does not meet requirements."
 $DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEncryption -DefaultValue $true -Question "Prevent automatic Device Encryption?" -Description "Default: Yes. Does not decrypt already-encrypted drives."
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"

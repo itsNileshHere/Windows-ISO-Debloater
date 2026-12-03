@@ -63,7 +63,8 @@ function Resolve-PreferredDismPath {
     [CmdletBinding()]
     param()
 
-    $systemDism = Join-Path -Path $env:windir -ChildPath 'System32\dism.exe'
+    $systemDismDirectory = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+    $systemDism = Join-Path -Path $env:windir -ChildPath (Join-Path -Path $systemDismDirectory -ChildPath 'dism.exe')
     if (-not (Test-Path -LiteralPath $systemDism -PathType Leaf)) {
         throw "The inbox DISM executable was not found at '$systemDism'."
     }

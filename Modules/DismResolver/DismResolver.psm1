@@ -79,10 +79,14 @@ function Resolve-PreferredDismPath {
         $architecture = $env:PROCESSOR_ARCHITEW6432
     }
 
-    switch -Regex ($architecture) {
-        '^(ARM64)
-        '^(AMD64|x64)$' { $adkArchitectures = @('amd64'); break }
-        default { $adkArchitectures = @('x86') }
+    if ($architecture -match '^(?i:ARM64)$') {
+        $adkArchitectures = @('arm64')
+    }
+    elseif ($architecture -match '^(?i:AMD64|x64)$') {
+        $adkArchitectures = @('amd64')
+    }
+    else {
+        $adkArchitectures = @('x86')
     }
 
     $candidatePaths = New-Object System.Collections.Generic.List[string]

@@ -79,7 +79,61 @@ function Resolve-PreferredDismPath {
     }
 
     switch -Regex ($architecture) {
-        '^(ARM64)$' { $adkArchitectures = @('arm64', 'amd64'); break }
+        '^(ARM64)
+        '^(AMD64|x64)$' { $adkArchitectures = @('amd64'); break }
+        default { $adkArchitectures = @('x86') }
+    }
+
+    $candidatePaths = New-Object System.Collections.Generic.List[string]
+    foreach ($kitsRoot in (Get-WindowsKitsRoots)) {
+        $deploymentTools = Join-Path -Path $kitsRoot -ChildPath 'Assessment and Deployment Kit\Deployment Tools'
+
+        foreach ($adkArchitecture in $adkArchitectures) {
+            # Current ADK layout.
+            $candidatePaths.Add((Join-Path $deploymentTools "$adkArchitecture\DISM\dism.exe"))
+        }
+    }
+
+    $adkCandidates = foreach ($candidatePath in ($candidatePaths | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $candidatePath -PathType Leaf) {
+            $candidateVersion = ConvertTo-DismVersion -Path $candidatePath
+            if ($candidateVersion) {
+                [PSCustomObject]@{
+                    Path = $candidatePath
+                    Version = $candidateVersion
+                    Source = 'Windows ADK'
+                }
+            }
+        }
+    }
+
+    $newestAdk = $adkCandidates |
+        Sort-Object -Property Version -Descending |
+        Select-Object -First 1
+
+    if ($newestAdk -and $newestAdk.Version -gt $systemVersion) {
+        return [PSCustomObject]@{
+            Path = $newestAdk.Path
+            Version = $newestAdk.Version
+            Source = $newestAdk.Source
+            SystemPath = $systemDism
+            SystemVersion = $systemVersion
+            AdkCandidates = @($adkCandidates)
+        }
+    }
+
+    return [PSCustomObject]@{
+        Path = $systemDism
+        Version = $systemVersion
+        Source = 'Windows inbox'
+        SystemPath = $systemDism
+        SystemVersion = $systemVersion
+        AdkCandidates = @($adkCandidates)
+    }
+}
+
+Export-ModuleMember -Function Resolve-PreferredDismPath
+ { $adkArchitectures = @('arm64'); break }
         '^(AMD64|x64)$' { $adkArchitectures = @('amd64'); break }
         default { $adkArchitectures = @('x86') }
     }

@@ -22,6 +22,7 @@
     "web-media-extensions",
     "webp-image-extension",
     "windows-terminal",
+    "calculator",
     "windows-app-runtime-main"
   ],
   "RemoveAllKnown": false

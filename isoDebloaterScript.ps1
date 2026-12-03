@@ -207,6 +207,24 @@ function Write-Log {
     }
 }
 
+
+# Resolve the preferred native DISM executable once, before any DISM calls.
+$script:dismResolverModule = Join-Path -Path $PSScriptRoot -ChildPath 'Modules\DismResolver\DismResolver.psm1'
+if (-not (Test-Path -LiteralPath $script:dismResolverModule -PathType Leaf)) {
+    throw "Required DISM resolver module was not found: '$script:dismResolverModule'."
+}
+
+Import-Module -Name $script:dismResolverModule -Force -ErrorAction Stop
+$script:DismSelection = Resolve-PreferredDismPath
+$script:NativeDismPath = $script:DismSelection.Path
+
+Write-Host ("Selected native DISM: {0} ({1}, {2})" -f $script:NativeDismPath, $script:DismSelection.Version, $script:DismSelection.Source) -ForegroundColor Cyan
+Write-Log -msg ("Selected native DISM: {0} | Version: {1} | Source: {2}" -f $script:NativeDismPath, $script:DismSelection.Version, $script:DismSelection.Source)
+Write-Log -msg ("Inbox DISM: {0} | Version: {1}" -f $script:DismSelection.SystemPath, $script:DismSelection.SystemVersion)
+foreach ($candidate in $script:DismSelection.AdkCandidates) {
+    Write-Log -msg ("Detected ADK DISM: {0} | Version: {1}" -f $candidate.Path, $candidate.Version)
+}
+
 function Initialize-WorkDirectory {
     [CmdletBinding()]
     param()
@@ -215,7 +233,7 @@ function Initialize-WorkDirectory {
     Write-Log -msg "Checking DISM mount state"
 
     # Query all registered mounted images
-    $dismOutput = & dism.exe /Get-MountedImageInfo /English 2>&1
+    $dismOutput = & $script:NativeDismPath /Get-MountedImageInfo /English 2>&1
     $dismExitCode = $LASTEXITCODE
     $dismText = $dismOutput | Out-String
 
@@ -443,14 +461,14 @@ function Mount-WindowsImageWithOption {
         Invoke-DismFailsafe {
             Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path -Optimize
         } {
-            & dism.exe @dismArguments
+            & $script:NativeDismPath @dismArguments
         }
     }
     else {
         Invoke-DismFailsafe {
             Mount-WindowsImage -ImagePath $ImagePath -Index $Index -Path $Path
         } {
-            & dism.exe @dismArguments
+            & $script:NativeDismPath @dismArguments
         }
     }
 }
@@ -494,7 +512,7 @@ function Assert-NoMountedImagesInWorkDirectory {
         return
     }
 
-    $dismOutput = & dism.exe /Get-MountedImageInfo /English 2>&1
+    $dismOutput = & $script:NativeDismPath /Get-MountedImageInfo /English 2>&1
     $dismExitCode = $LASTEXITCODE
     $dismText = $dismOutput | Out-String
 
@@ -599,7 +617,7 @@ function Test-InternetConnection {
 function Get-WimDetails {
     param ( [Parameter(Mandatory = $true)][string]$MountPath )
     try {
-        $out = dism /Image:$MountPath /Get-Intl /English | Out-String
+        $out = & $script:NativeDismPath /Image:$MountPath /Get-Intl /English | Out-String
         Write-Log -msg "DISM Output for Get-WimDetails:`n$out"
         $buildMatch = [regex]::Match($out, "Image Version: \d+\.\d+\.(\d+)\.\d+")
         $langMatch = [regex]::Match($out, "(?i)Default\s+system\s+UI\s+language\s*:\s*([a-z]{2}-[A-Z]{2})")
@@ -903,7 +921,7 @@ if (-not (Test-Path $installWimPath)) {
             Write-Log -msg "Converting and Mounting image: $sourceIndex. $($selectedImage.ImageName)"
 
             # Convert ESD to WIM
-            Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {dism /Export-Image /SourceImageFile:$installEsdPath /SourceIndex:$sourceIndex /DestinationImageFile:$installWimPath /Compress:max /CheckIntegrity}
+            Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {& $script:NativeDismPath /Export-Image /SourceImageFile:$installEsdPath /SourceIndex:$sourceIndex /DestinationImageFile:$installWimPath /Compress:max /CheckIntegrity}
             # Remove the ESD file after conversion
             Remove-Item $installEsdPath -Force
             # Mount the converted WIM with SourceIndex 1
@@ -1503,7 +1521,7 @@ function Invoke-AppxRemovalWorkflow {
             $groupFailures = 0
             foreach ($packageName in $group.PackageNames) {
                 try {
-                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $packageName -ErrorAction Stop } { dism.exe /image:$MountPath /Remove-ProvisionedAppxPackage /PackageName:$packageName }
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $packageName -ErrorAction Stop } { & $script:NativeDismPath /image:$MountPath /Remove-ProvisionedAppxPackage /PackageName:$packageName }
                     $removedRecords++
                     Write-Log -msg "Removed AppX '$($group.Name)' (internal package identifier '$packageName')."
                 }
@@ -2243,7 +2261,7 @@ function Invoke-WindowsPackageRemovalWorkflow {
                     Invoke-DismFailsafe {
                         Remove-WindowsPackage -Path $MountPath -PackageName $packageName -ErrorAction Stop
                     } {
-                        & dism.exe "/Image:$MountPath" "/Remove-Package" "/PackageName:$packageName"
+                        & $script:NativeDismPath "/Image:$MountPath" "/Remove-Package" "/PackageName:$packageName"
                     }
                     $removedRecords++
                     Write-Log -msg "Removed Windows package '$($group.Name)' (internal identity '$packageName')."
@@ -2547,7 +2565,7 @@ function Invoke-CapabilityRemovalWorkflow {
                     Invoke-DismFailsafe {
                         Remove-WindowsCapability -Path $MountPath -Name $capabilityName -ErrorAction Stop
                     } {
-                        dism.exe /image:$MountPath /Remove-Capability /CapabilityName:$capabilityName
+                        & $script:NativeDismPath /image:$MountPath /Remove-Capability /CapabilityName:$capabilityName
                     }
                     $removedRecords++
                     Write-Log -msg "Removed capability '$($group.Name)' (internal capability identifier '$capabilityName')."
@@ -2687,7 +2705,7 @@ if ($buildNumber -ge 22000) {
 
             foreach ($candidate in $aiCandidates.Values) {
                 try {
-                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $candidate.Name -ErrorAction Stop } { dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($candidate.Name) }
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $candidate.Name -ErrorAction Stop } { & $script:NativeDismPath /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($candidate.Name) }
 
                     $aiRemoved++
                     foreach ($patternIndex in $candidate.PatternIndexes) {
@@ -3116,10 +3134,10 @@ if ($DoTPMBypass) {
         if ($bootImageMounted -and $hiveUnloadSucceeded) {
             try {
                 if ($labConfigApplied) {
-                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {& $script:NativeDismPath /unmount-image /mountdir:$bootMountDir /commit}
                 }
                 else {
-                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                    Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {& $script:NativeDismPath /unmount-image /mountdir:$bootMountDir /discard}
                 }
                 $bootImageMounted = $false
             }
@@ -3138,7 +3156,7 @@ if ($DoTPMBypass) {
 
         # Discard the partially modified installation image rather than exporting an incomplete ISO.
         try {
-            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
+            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {& $script:NativeDismPath /unmount-image /mountdir:$installMountDir /discard}
         }
         catch {
             Write-Log -msg "Failed to discard the installation image after TPM bypass failure: $_"
@@ -3266,7 +3284,7 @@ if ($DoDriverIntegrate) {
 
         # Add drivers to install.wim
         Write-Host "  - Adding drivers to install.wim..." -ForegroundColor DarkGray
-        Invoke-DismFailsafe {Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$installMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
+        Invoke-DismFailsafe {Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {& $script:NativeDismPath /image:$installMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
         Write-Log -msg "Drivers added to install.wim"
 
         # Add drivers to boot.wim. Always discard the mount if driver injection fails.
@@ -3280,17 +3298,17 @@ if ($DoDriverIntegrate) {
             Mount-WindowsImageWithOption -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -Optimize $DoOptimizeMount
             $bootImageMounted = $true
 
-            Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
+            Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {& $script:NativeDismPath /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
             $bootDriverAddSucceeded = $true
         }
         finally {
             if ($bootImageMounted) {
                 try {
                     if ($bootDriverAddSucceeded) {
-                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {& $script:NativeDismPath /unmount-image /mountdir:$bootMountDir /commit}
                     }
                     else {
-                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {& $script:NativeDismPath /unmount-image /mountdir:$bootMountDir /discard}
                     }
                     $bootImageMounted = $false
                 }
@@ -3299,7 +3317,7 @@ if ($DoDriverIntegrate) {
 
                     if ($bootDriverAddSucceeded) {
                         try {
-                            Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {dism /unmount-image /mountdir:$bootMountDir /discard}
+                            Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Discard} {& $script:NativeDismPath /unmount-image /mountdir:$bootMountDir /discard}
                             $bootImageMounted = $false
                         }
                         catch {
@@ -3338,7 +3356,7 @@ if ($DoDriverIntegrate) {
         Write-Log -msg "Driver integration requires abort; boot.wim mounted: $bootImageMounted; driver servicing started: $driverChangesStarted."
 
         try {
-            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {dism /unmount-image /mountdir:$installMountDir /discard}
+            Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Discard} {& $script:NativeDismPath /unmount-image /mountdir:$installMountDir /discard}
         }
         catch {
             Write-Log -msg "Failed to discard the installation image after driver integration failure: $_"
@@ -3374,12 +3392,12 @@ else {
 # Unmounting and cleaning up the image
 Write-Host ("`n[INFO] Cleaning up image...") -ForegroundColor Cyan
 Write-Log -msg "Cleaning up image"
-Invoke-DismFailsafe {Repair-WindowsImage -Path $installMountDir -StartComponentCleanup -ResetBase} {dism /image:$installMountDir /Cleanup-Image /StartComponentCleanup /ResetBase}
+Invoke-DismFailsafe {Repair-WindowsImage -Path $installMountDir -StartComponentCleanup -ResetBase} {& $script:NativeDismPath /image:$installMountDir /Cleanup-Image /StartComponentCleanup /ResetBase}
 
 Write-Host ("`n[INFO] Unmounting and Exporting image...") -ForegroundColor Cyan
 Write-Log -msg "Unmounting image"
 try {
-    Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Save} {dism /unmount-image /mountdir:$installMountDir /commit}
+    Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Save} {& $script:NativeDismPath /unmount-image /mountdir:$installMountDir /commit}
     Write-Log -msg "Image unmounted successfully"
 }
 catch {
@@ -3400,7 +3418,7 @@ if ($DoESDConvert) {
     Write-Host ("`n[INFO] Compressing image to esd...") -ForegroundColor Cyan
     Write-Log -msg "Compressing image to esd"
     try {
-        $process = Start-Process -FilePath "dism.exe" -ArgumentList "/Export-Image /SourceImageFile:`"$destinationPath\sources\install.wim`" /SourceIndex:$sourceIndex /DestinationImageFile:`"$tempWimPath`" /Compress:Recovery /CheckIntegrity" -Wait -NoNewWindow -PassThru
+        $process = Start-Process -FilePath $script:NativeDismPath -ArgumentList "/Export-Image /SourceImageFile:`"$destinationPath\sources\install.wim`" /SourceIndex:$sourceIndex /DestinationImageFile:`"$tempWimPath`" /Compress:Recovery /CheckIntegrity" -Wait -NoNewWindow -PassThru
         if ($process.ExitCode -eq 0 -and (Test-Path $tempWimPath)) {
             $exportSuccess = $true
             Write-Host ("[OK] Compression completed") -ForegroundColor Green
@@ -3418,7 +3436,7 @@ else {
     Write-Host ("`n[INFO] Exporting image to wim...") -ForegroundColor Cyan
     Write-Log -msg "Exporting image to wim"
     try {
-        Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -CompressionType Maximum -CheckIntegrity} {dism /Export-Image /SourceImageFile:$destinationPath\sources\install.wim /SourceIndex:$sourceIndex /DestinationImageFile:$tempWimPath /compress:max}
+        Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -CompressionType Maximum -CheckIntegrity} {& $script:NativeDismPath /Export-Image /SourceImageFile:$destinationPath\sources\install.wim /SourceIndex:$sourceIndex /DestinationImageFile:$tempWimPath /compress:max}
         if (Test-Path $tempWimPath) {
             $exportSuccess = $true
             Write-Host ("[OK] Export completed successfully") -ForegroundColor Green

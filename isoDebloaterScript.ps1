@@ -389,12 +389,10 @@ function Invoke-DismFailsafe {
     try {
         $ErrorActionPreference = 'Stop'
 
-        $dismOutput = @(& $Dism 2>&1)
+        & $Dism
         $dismExitCode = $LASTEXITCODE
 
-        if ($dismOutput.Count -gt 0) {
-            $dismOutput | Write-Log
-        }
+        Write-Log -msg "Native DISM completed with exit code: $dismExitCode"
 
         # DISM exit code 3010 means success; a restart is required.
         if ($dismExitCode -notin @(0, 3010)) {

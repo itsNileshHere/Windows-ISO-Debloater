@@ -49,6 +49,10 @@ $dataDirectory = Join-Path -Path $scriptDirectory -ChildPath "Data"
 New-Item -ItemType Directory -Path $dataDirectory -Force -ErrorAction Stop | Out-Null
 Download-GitHubDirectory -RepositoryPath "Data" -DestinationPath $dataDirectory
 
+$modulesDirectory = Join-Path -Path $scriptDirectory -ChildPath "Modules"
+New-Item -ItemType Directory -Path $modulesDirectory -Force -ErrorAction Stop | Out-Null
+Download-GitHubDirectory -RepositoryPath "Modules" -DestinationPath $modulesDirectory
+
 function Test-WindowsTerminalInstalled {
     $terminalPath = "$env:LocalAppData\Microsoft\WindowsApps\wt.exe"
     return (Test-Path -Path $terminalPath)

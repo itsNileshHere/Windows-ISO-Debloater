@@ -27,12 +27,22 @@ param(
     [ValidateSet("yes", "no")]$UserFoldersEnable = "",
     [ValidateSet("yes", "no")]$DriverIntegrate = "",
     [ValidateSet("yes", "no")]$ESDConvert = "",
-    [ValidateSet("yes", "no")]$useOscdimg = ""
+    [ValidateSet("yes", "no")]$useOscdimg = "",
+    [ValidateSet("ISO", "WIMOnly")][string]$BuildMode,
+    [string]$WimOutputPath = ""
 )
+
+$buildModeWasSpecified = $PSBoundParameters.ContainsKey('BuildMode')
+if (-not $buildModeWasSpecified) {
+    # ISO remains the default for -NoPrompt and until an interactive choice is made.
+    $BuildMode = "ISO"
+}
 
 # If -noPrompt is used, ensure required parameters are provided
 if ($noPrompt) {
-    $missing = @("isoPath","winEdition","outputISO") | Where-Object { [string]::IsNullOrWhiteSpace((Get-Variable $_).Value) }
+    $requiredParameters = @("isoPath", "winEdition")
+    if ($BuildMode -eq "ISO") { $requiredParameters += "outputISO" }
+    $missing = $requiredParameters | Where-Object { [string]::IsNullOrWhiteSpace((Get-Variable $_).Value) }
     if ($missing) { Write-Error "When using -noPrompt, these parameters are required: $($missing -join ', ')"; Exit 1 }
     if ($AppxMode -eq "Interactive" -and $AppxRemove -ne "no") {
         Write-Error "-AppxMode Interactive cannot be used with -noPrompt."
@@ -96,6 +106,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             $outputISO = [System.IO.Path]::GetFullPath($outputISO)
         }
     }
+    if ($WimOutputPath -and -not [System.IO.Path]::IsPathRooted($WimOutputPath)) {
+        $WimOutputPath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $WimOutputPath))
+    }
     if ($AppxProfilePath -and -not [System.IO.Path]::IsPathRooted($AppxProfilePath)) {
         $AppxProfilePath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $AppxProfilePath))
     }
@@ -113,6 +126,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
             # Use resolved paths for isoPath and outputISO
             if ($_.Key -eq 'isoPath' -and $isoPath) { $params += "-$($_.Key)", "`"$isoPath`"" }
             elseif ($_.Key -eq 'outputISO' -and $outputISO) { $params += "-$($_.Key)", "`"$outputISO`"" }
+            elseif ($_.Key -eq 'WimOutputPath' -and $WimOutputPath) { $params += "-$($_.Key)", "`"$WimOutputPath`"" }
             elseif ($_.Key -eq 'AppxProfilePath' -and $AppxProfilePath) { $params += "-$($_.Key)", "`"$AppxProfilePath`"" }
             elseif ($_.Key -eq 'CapabilitiesProfilePath' -and $CapabilitiesProfilePath) { $params += "-$($_.Key)", "`"$CapabilitiesProfilePath`"" }
             elseif ($_.Key -eq 'WindowsPackagesProfilePath' -and $WindowsPackagesProfilePath) { $params += "-$($_.Key)", "`"$WindowsPackagesProfilePath`"" }
@@ -124,7 +138,6 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     else { Start-Process PowerShell $argss -Verb RunAs }
     Exit
 }
-Clear-Host
 $asciiArt = @"
  _       ___           __                      _________ ____     ____       __    __            __
 | |     / (_)___  ____/ /___ _      _______   /  _/ ___// __ \   / __ \___  / /_  / /___  ____ _/ /____  _____
@@ -145,6 +158,27 @@ Write-Host "  3. Review the script beforehand to understand its actions."
 Write-Host "  4. AppX, Windows capabilities, and Windows packages support independent keep-profile workflows."
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
+
+# Select the build mode after the banner and introductory notes, before ISO-only modules are loaded.
+if (-not $buildModeWasSpecified -and -not $noPrompt) {
+    while ($true) {
+        $buildModeAnswer = (Read-Host "Would you like to build only .wim (no full .iso) (y/N) ?").Trim()
+        if ([string]::IsNullOrWhiteSpace($buildModeAnswer) -or $buildModeAnswer -match '^[Nn]$') {
+            $BuildMode = "ISO"
+            break
+        }
+        if ($buildModeAnswer -match '^[Yy]$') {
+            $BuildMode = "WIMOnly"
+            break
+        }
+        Write-Warning "Invalid input. Enter 'y' for WIM-only or 'n' for a full ISO (default: n)."
+    }
+}
+
+if ($BuildMode -eq "ISO" -and -not [string]::IsNullOrWhiteSpace($WimOutputPath)) {
+    Write-Error "-WimOutputPath can only be used with -BuildMode WIMOnly."
+    Exit 1
+}
 
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
@@ -171,6 +205,7 @@ $osInfo = Get-WmiObject -Class Win32_OperatingSystem
 $logEntry = @"
 $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Script started
 - Launched As: $((Get-CimInstance Win32_Process -Filter "ProcessId = $PID").CommandLine)
+- Build Mode: $BuildMode
 - Windows Version: $($osInfo.Caption) $($osInfo.Version) (Build $($osInfo.BuildNumber))
 - System Architecture: $($osInfo.OSArchitecture)
 - Install Date: $([Management.ManagementDateTimeConverter]::ToDateTime($osInfo.InstallDate).ToString())
@@ -214,14 +249,21 @@ $script:dismResolverModule = Join-Path -Path $PSScriptRoot -ChildPath 'Modules\D
 $script:oscdimgResolverModule = Join-Path -Path $PSScriptRoot -ChildPath 'Modules\OscdimgResolver\OscdimgResolver.psm1'
 $script:imageServicingModule = Join-Path -Path $PSScriptRoot -ChildPath 'Modules\ImageServicing\ImageServicing.psm1'
 
-foreach ($modulePath in @($script:dismResolverModule, $script:oscdimgResolverModule, $script:imageServicingModule)) {
+$requiredModules = @($script:dismResolverModule, $script:imageServicingModule)
+if ($BuildMode -eq "ISO") {
+    $requiredModules += $script:oscdimgResolverModule
+}
+
+foreach ($modulePath in $requiredModules) {
     if (-not (Test-Path -LiteralPath $modulePath -PathType Leaf)) {
         throw "Required module was not found: '$modulePath'."
     }
 }
 
 Import-Module -Name $script:dismResolverModule -Force -ErrorAction Stop
-Import-Module -Name $script:oscdimgResolverModule -Force -ErrorAction Stop
+if ($BuildMode -eq "ISO") {
+    Import-Module -Name $script:oscdimgResolverModule -Force -ErrorAction Stop
+}
 Import-Module -Name $script:imageServicingModule -Force -ErrorAction Stop
 
 # Resolve the preferred native DISM executable once, before any DISM calls.
@@ -316,8 +358,38 @@ function Remove-TempFiles {
     Remove-WIDMountDirectory -MountPath $script:ImageMountRoot -DismPath $script:NativeDismPath
 
     if (Test-Path -LiteralPath $script:WorkRoot) {
-        Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force -ErrorAction Stop
-        Write-Log -msg "Temporary workspace removed: $script:WorkRoot"
+        if ($script:PreserveWimPath -and (Test-Path -LiteralPath $script:PreserveWimPath -PathType Leaf)) {
+            $preservePath = [System.IO.Path]::GetFullPath($script:PreserveWimPath)
+            $stagingRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $script:WorkRoot -ChildPath 'winlite'))
+            $sourcesRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $stagingRoot -ChildPath 'sources'))
+            $expectedWimPath = [System.IO.Path]::GetFullPath((Join-Path -Path $sourcesRoot -ChildPath 'install.wim'))
+
+            if ($preservePath -ine $expectedWimPath) {
+                throw "Refusing to preserve a WIM outside the expected WIM-only workspace: '$preservePath'."
+            }
+
+            foreach ($item in @(Get-ChildItem -LiteralPath $script:WorkRoot -Force -ErrorAction Stop)) {
+                if ($item.FullName -ine $stagingRoot) {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $stagingRoot -Force -ErrorAction Stop)) {
+                if ($item.FullName -ine $sourcesRoot) {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $sourcesRoot -Force -ErrorAction Stop)) {
+                if ($item.FullName -ine $preservePath) {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                }
+            }
+
+            Write-Log -msg "Temporary workspace cleaned; validated WIM retained at: $preservePath"
+        }
+        else {
+            Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force -ErrorAction Stop
+            Write-Log -msg "Temporary workspace removed: $script:WorkRoot"
+        }
     }
 
     Stop-Transcript 2>&1 | Write-Log
@@ -348,7 +420,7 @@ function Test-InternetConnection {
         Start-Sleep -Seconds $retryDelay
     }
     Write-Host "`nInternet connection not available after $maxAttempts attempts." -ForegroundColor Red
-    Write-Host "A working internet connection is required to download oscdimg.exe."
+    Write-Host "A working internet connection is required to download optional build resources."
     Write-Host "Check your connection and try again."
 
     while ($true) {
@@ -458,31 +530,33 @@ function Resolve-ImageIndex {
     }
 }
 
-# Resolve Oscdimg from installed Windows ADK; retain the workspace copy/download as fallback.
-$script:OscdimgSelection = Resolve-PreferredOscdimgPath
-$OscdimgDownloadPath = Join-Path -Path $script:WorkRoot -ChildPath 'Tools\oscdimg.exe'
-$Oscdimg = $OscdimgDownloadPath
-
-if ($script:OscdimgSelection) {
-    $Oscdimg = $script:OscdimgSelection.Path
-    Write-Host ("Selected OSCDIMG: {0} ({1})" -f $Oscdimg, $script:OscdimgSelection.Source) -ForegroundColor Cyan
-    Write-Log -msg ("Selected OSCDIMG: {0} | Version: {1} | Architecture: {2} | Source: {3}" -f $Oscdimg, $script:OscdimgSelection.Version, $script:OscdimgSelection.Architecture, $script:OscdimgSelection.Source)
-
-    foreach ($candidate in $script:OscdimgSelection.Candidates) {
-        Write-Log -msg ("Detected ADK OSCDIMG: {0} | Version: {1} | Architecture: {2}" -f $candidate.Path, $candidate.Version, $candidate.Architecture)
+if ($BuildMode -eq "ISO") {
+    # Resolve Oscdimg from installed Windows ADK; retain the workspace copy/download as fallback.
+    $script:OscdimgSelection = Resolve-PreferredOscdimgPath
+    $OscdimgDownloadPath = Join-Path -Path $script:WorkRoot -ChildPath 'Tools\oscdimg.exe'
+    $Oscdimg = $OscdimgDownloadPath
+    
+    if ($script:OscdimgSelection) {
+        $Oscdimg = $script:OscdimgSelection.Path
+        Write-Host ("Selected OSCDIMG: {0} ({1})" -f $Oscdimg, $script:OscdimgSelection.Source) -ForegroundColor Cyan
+        Write-Log -msg ("Selected OSCDIMG: {0} | Version: {1} | Architecture: {2} | Source: {3}" -f $Oscdimg, $script:OscdimgSelection.Version, $script:OscdimgSelection.Architecture, $script:OscdimgSelection.Source)
+    
+        foreach ($candidate in $script:OscdimgSelection.Candidates) {
+            Write-Log -msg ("Detected ADK OSCDIMG: {0} | Version: {1} | Architecture: {2}" -f $candidate.Path, $candidate.Version, $candidate.Architecture)
+        }
     }
+    else {
+        Write-Log -msg "No installed ADK OSCDIMG executable found. Workspace download fallback will be used if required."
+    }
+    
+    $OscdimgPath = Split-Path -Path $OscdimgDownloadPath -Parent
 }
-else {
-    Write-Log -msg "No installed ADK OSCDIMG executable found. Workspace download fallback will be used if required."
-}
-
-$OscdimgPath = Split-Path -Path $OscdimgDownloadPath -Parent
 
 # Autounattend.xml Path
 $autounattendXmlPath = Join-Path -Path $scriptDirectory -ChildPath "Autounattend.xml"
 
 # Download Autounattend.xml if not exists
-if (-not (Test-Path $autounattendXmlPath)) {
+if ($BuildMode -eq "ISO" -and -not (Test-Path $autounattendXmlPath)) {
     $ProgressPreference = 'SilentlyContinue'
     try { Invoke-WebRequest "https://itsnileshhere.github.io/Windows-ISO-Debloater/autounattend.xml" -OutFile $autounattendXmlPath -UseBasicParsing }
     catch { Write-Log -msg "Warning: Unable to download Autounattend.xml" }
@@ -568,6 +642,164 @@ function Resolve-OutputISOPath {
     return $resolvedPath
 }
 
+# Save As dialog for the modified install.wim.
+function Select-OutputWIMFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CurrentWimPath
+    )
+
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.InitialDirectory = Split-Path -Path $CurrentWimPath -Parent
+    $dialog.Filter = "WIM files (*.wim)|*.wim"
+    $dialog.Title = "Save modified Windows install.wim"
+    $dialog.DefaultExt = "wim"
+    $dialog.AddExtension = $true
+    $dialog.FileName = "install.wim"
+    $dialog.OverwritePrompt = $true
+    $dialog.CheckPathExists = $true
+    $dialog.RestoreDirectory = $true
+
+    try {
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dialog.FileName
+        }
+        return $null
+    }
+    finally {
+        $dialog.Dispose()
+    }
+}
+
+# Resolve an explicit output filename or path to an absolute .wim path.
+function Resolve-OutputWIMPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "The output WIM path cannot be empty."
+    }
+
+    $requestedPath = $Path.Trim()
+    if ([System.IO.Path]::GetExtension($requestedPath) -ine ".wim") {
+        $requestedPath += ".wim"
+    }
+
+    if ([System.IO.Path]::IsPathRooted($requestedPath)) {
+        $resolvedPath = [System.IO.Path]::GetFullPath($requestedPath)
+    }
+    else {
+        $resolvedPath = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).Path -ChildPath $requestedPath))
+    }
+
+    $parentDirectory = Split-Path -Path $resolvedPath -Parent
+    if (-not (Test-Path -LiteralPath $parentDirectory -PathType Container)) {
+        throw "Output directory does not exist: $parentDirectory"
+    }
+    if (Test-Path -LiteralPath $resolvedPath -PathType Container) {
+        throw "The output WIM path refers to a directory: $resolvedPath"
+    }
+
+    return $resolvedPath
+}
+
+# Copy and validate before replacing the destination; the source remains intact on failure.
+function Move-WIMOutputFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SourcePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationPath,
+
+        [switch]$AllowOverwrite
+    )
+
+    $sourceFullPath = [System.IO.Path]::GetFullPath($SourcePath)
+    $destinationFullPath = [System.IO.Path]::GetFullPath($DestinationPath)
+
+    if ($sourceFullPath -ieq $destinationFullPath) {
+        return $sourceFullPath
+    }
+    if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
+        throw "The source WIM does not exist: $sourceFullPath"
+    }
+
+    $destinationDirectory = Split-Path -Path $destinationFullPath -Parent
+    if (-not (Test-Path -LiteralPath $destinationDirectory -PathType Container)) {
+        throw "Output directory does not exist: $destinationDirectory"
+    }
+    if ((Test-Path -LiteralPath $destinationFullPath) -and -not $AllowOverwrite) {
+        throw "The destination WIM already exists: $destinationFullPath"
+    }
+
+    $token = [guid]::NewGuid().ToString('N')
+    $temporaryPath = Join-Path -Path $destinationDirectory -ChildPath (".install.$token.tmp.wim")
+    $backupPath = "$temporaryPath.bak"
+
+    try {
+        Copy-Item -LiteralPath $sourceFullPath -Destination $temporaryPath -ErrorAction Stop | Out-Null
+
+        $sourceLength = (Get-Item -LiteralPath $sourceFullPath -ErrorAction Stop).Length
+        $temporaryLength = (Get-Item -LiteralPath $temporaryPath -ErrorAction Stop).Length
+        if ($temporaryLength -ne $sourceLength) {
+            throw "Copied WIM size mismatch. Source: $sourceLength bytes; destination: $temporaryLength bytes."
+        }
+
+        $validatedImages = @(Test-WIDImage -ImagePath $temporaryPath)
+        if ($validatedImages.Count -lt 1) {
+            throw "The copied destination WIM did not contain any valid images."
+        }
+
+        if (Test-Path -LiteralPath $destinationFullPath -PathType Leaf) {
+            [System.IO.File]::Replace($temporaryPath, $destinationFullPath, $backupPath, $true)
+        }
+        else {
+            [System.IO.File]::Move($temporaryPath, $destinationFullPath)
+        }
+
+        $destinationLength = (Get-Item -LiteralPath $destinationFullPath -ErrorAction Stop).Length
+        if ($destinationLength -ne $sourceLength) {
+            throw "Destination WIM size mismatch after replacement."
+        }
+
+        if (Test-Path -LiteralPath $backupPath -PathType Leaf) {
+            Remove-Item -LiteralPath $backupPath -Force -ErrorAction Stop
+        }
+
+        # Delete the source only after the destination has been copied and verified.
+        Remove-Item -LiteralPath $sourceFullPath -Force -ErrorAction Stop
+        Write-Log -msg "Validated WIM moved from '$sourceFullPath' to '$destinationFullPath'"
+        return $destinationFullPath
+    }
+    catch {
+        # Restore a previous destination if replacement did not complete successfully.
+        if (Test-Path -LiteralPath $backupPath -PathType Leaf) {
+            try {
+                if (Test-Path -LiteralPath $destinationFullPath -PathType Leaf) {
+                    Remove-Item -LiteralPath $destinationFullPath -Force -ErrorAction Stop
+                }
+                [System.IO.File]::Move($backupPath, $destinationFullPath)
+            }
+            catch {
+                Write-Log -msg "Could not restore the previous destination WIM from '$backupPath': $($_.Exception.Message)"
+            }
+        }
+        throw
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if ($isoPath) {$isoFilePath = $isoPath}     # If ISO path is provided as parameter
 else {$isoFilePath = Select-ISOFile}        # Prompt user to select ISO file
 if ($null -eq $isoFilePath) {
@@ -648,14 +880,27 @@ try {
     # Create temporary workspace
     New-Item -ItemType Directory -Path $script:WorkRoot -Force -EA Stop | Out-Null
 
-    # Create ISO working directory
-    if (-not (Test-Path -LiteralPath $destinationPath)) {
-        New-Item -ItemType Directory -Path $destinationPath -Force -EA Stop | Out-Null
-    }
     Write-Log -msg "Starting file copy operation..."
 
-    # Using Robocopy to copy files
-    $robocopyOutput = & robocopy.exe $sourceDrive $destinationPath /E /COPY:DAT /R:3 /W:5 /MT:8 /NFL /NDL /NP 2>&1
+    if ($BuildMode -eq "WIMOnly") {
+        $sourceSourcesDirectory = Join-Path -Path $sourceDrive -ChildPath 'sources'
+        $destinationSourcesDirectory = Join-Path -Path $destinationPath -ChildPath 'sources'
+        if (-not (Test-Path -LiteralPath $sourceSourcesDirectory -PathType Container)) {
+            throw "The source ISO does not contain a sources directory."
+        }
+
+        New-Item -ItemType Directory -Path $destinationSourcesDirectory -Force -ErrorAction Stop | Out-Null
+        $robocopyOutput = & robocopy.exe $sourceSourcesDirectory $destinationSourcesDirectory "install.wim" "install.esd" /COPY:DAT /R:3 /W:5 /MT:8 /NFL /NDL /NP 2>&1
+    }
+    else {
+        # Full ISO mode preserves the existing whole-media staging behavior.
+        if (-not (Test-Path -LiteralPath $destinationPath)) {
+            New-Item -ItemType Directory -Path $destinationPath -Force -EA Stop | Out-Null
+        }
+
+        $robocopyOutput = & robocopy.exe $sourceDrive $destinationPath /E /COPY:DAT /R:3 /W:5 /MT:8 /NFL /NDL /NP 2>&1
+    }
+
     $robocopyExitCode = $LASTEXITCODE
     $robocopyOutput | Write-Log
     if ($robocopyExitCode -le 7) {
@@ -816,12 +1061,27 @@ $DoAIRemove = $false
 if ($buildNumber -ge 22000) {
     $DoAIRemove = Get-ParameterValue -ParameterValue $AIRemove -DefaultValue $true -Question "Remove optional AI components?" -Description "Default: Yes. Removes provisioned AI apps and applies related app restrictions."
 }
-$DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $true -Question "Bypass Windows Setup hardware checks?" -Description "Default: Yes. Applies LabConfig overrides; hardware remains unsupported if it does not meet requirements."
+$DoTPMBypass = $false
+if ($BuildMode -eq "ISO") {
+    $DoTPMBypass = Get-ParameterValue -ParameterValue $TPMBypass -DefaultValue $true -Question "Bypass Windows Setup hardware checks?" -Description "Default: Yes. Applies LabConfig overrides; hardware remains unsupported if it does not meet requirements."
+}
+else {
+    Write-Log -msg "TPM bypass skipped because WIM-only mode does not modify boot.wim"
+}
 $DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEncryption -DefaultValue $true -Question "Prevent automatic Device Encryption?" -Description "Default: Yes. Does not decrypt already-encrypted drives."
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"
-$DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
-$DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
+if ($BuildMode -eq "WIMOnly") {
+    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Use recovery compression for the exported WIM?" -Description "Slower export with stronger compression."
+}
+else {
+    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
+}
+
+$DoUseOscdimg = $false
+if ($BuildMode -eq "ISO") {
+    $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
+}
 
 # Windows capabilities are handled by the inventory/catalog/profile workflow below.
 
@@ -2923,17 +3183,22 @@ Write-Log -msg "Disabling WinGet Microsoft Store source"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppInstaller" /v "EnableMicrosoftStoreSource" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
-# Copy the unattended setup answer file when it is available.
-if (Test-Path -LiteralPath $autounattendXmlPath -PathType Leaf) {
-    Write-Host -NoNewline ("  Copying Autounattend.xml".PadRight($statusColumn))
-    Write-Log -msg "Copying Autounattend.xml"
-    Copy-Item -LiteralPath $autounattendXmlPath -Destination $destinationPath -Force -ErrorAction Stop
-    Write-Host "[DONE]" -ForegroundColor Green
+# Autounattend.xml is only included in a full ISO build.
+if ($BuildMode -eq "ISO") {
+    if (Test-Path -LiteralPath $autounattendXmlPath -PathType Leaf) {
+        Write-Host -NoNewline ("  Copying Autounattend.xml".PadRight($statusColumn))
+        Write-Log -msg "Copying Autounattend.xml"
+        Copy-Item -LiteralPath $autounattendXmlPath -Destination $destinationPath -Force -ErrorAction Stop
+        Write-Host "[DONE]" -ForegroundColor Green
+    }
+    else {
+        Write-Host -NoNewline ("  Autounattend.xml not found".PadRight($statusColumn))
+        Write-Log -msg "Autounattend.xml not found at $autounattendXmlPath"
+        Write-Host "[SKIPPED]" -ForegroundColor Yellow
+    }
 }
 else {
-    Write-Host -NoNewline ("  Autounattend.xml not found".PadRight($statusColumn))
-    Write-Log -msg "Autounattend.xml not found at $autounattendXmlPath"
-    Write-Host "[SKIPPED]" -ForegroundColor Yellow
+    Write-Log -msg "Autounattend.xml copy skipped in WIM-only mode"
 }
 
 # Optionally set the default country/region on the Windows OOBE region-selection page.
@@ -3031,8 +3296,14 @@ $driverSourcePath = $null
 
 if ($DoDriverIntegrate) {
     Write-Host "Preparing Intel RST/VMD Drivers..." -ForegroundColor Cyan
-    Write-Host "Drivers will be added to install.wim now and boot.wim after install.wim is released." -ForegroundColor DarkGray
-    Write-Log -msg "Starting sequential Intel RST/VMD driver integration"
+    if ($BuildMode -eq "ISO") {
+        Write-Host "Drivers will be added to install.wim now and boot.wim after install.wim is released." -ForegroundColor DarkGray
+        Write-Log -msg "Starting sequential Intel RST/VMD driver integration"
+    }
+    else {
+        Write-Host "Drivers will be added to install.wim only." -ForegroundColor DarkGray
+        Write-Log -msg "Starting Intel RST/VMD driver integration for WIM-only output"
+    }
 
     $driverTempPath = Join-Path -Path $script:WorkRoot -ChildPath 'drivers'
     $driverZipPath = Join-Path -Path $driverTempPath -ChildPath 'drivers.zip'
@@ -3224,9 +3495,107 @@ catch {
     Exit 1
 }
 
+if ($BuildMode -eq "WIMOnly") {
+    $workspaceWimPath = Join-Path -Path $destinationPath -ChildPath 'sources\install.wim'
+    $finalWimPath = $workspaceWimPath
+    $script:PreserveWimPath = $workspaceWimPath
+    $wimMoveFailed = $false
+
+    if (-not [string]::IsNullOrWhiteSpace($WimOutputPath)) {
+        try {
+            # An explicit output path is an instruction to move without further prompts.
+            # Replace an existing destination atomically only after the copied WIM validates.
+            $resolvedWimOutputPath = Resolve-OutputWIMPath -Path $WimOutputPath
+            $finalWimPath = Move-WIMOutputFile -SourcePath $workspaceWimPath -DestinationPath $resolvedWimOutputPath -AllowOverwrite
+
+            if ($finalWimPath -ine [System.IO.Path]::GetFullPath($workspaceWimPath)) {
+                $script:PreserveWimPath = $null
+            }
+            Write-Host "Validated install.wim moved to: $finalWimPath" -ForegroundColor Green
+        }
+        catch {
+            $wimMoveFailed = $true
+            Write-Host "Failed to move install.wim: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Log -msg "WIM output move failed; original WIM retained at '$workspaceWimPath': $($_.Exception.Message)"
+        }
+    }
+    elseif (-not $noPrompt) {
+        Write-Host ([Environment]::NewLine + "install.wim has been successfully created. What would you like to do?") -ForegroundColor Cyan
+        Write-Host "  1. Keep the file in its current location."
+        Write-Host "  2. Move the file to another location."
+
+        $moveWim = $false
+        while ($true) {
+            $wimAction = (Read-Host "Choose 1 or 2 (default: 1)").Trim()
+            if ([string]::IsNullOrWhiteSpace($wimAction) -or $wimAction -eq "1") {
+                break
+            }
+            if ($wimAction -eq "2") {
+                $moveWim = $true
+                break
+            }
+            Write-Warning "Invalid input. Enter 1 to keep the file or 2 to move it."
+        }
+
+        if ($moveWim) {
+            $selectedWimOutputPath = Select-OutputWIMFile -CurrentWimPath $workspaceWimPath
+            if (-not [string]::IsNullOrWhiteSpace($selectedWimOutputPath)) {
+                try {
+                    $resolvedWimOutputPath = Resolve-OutputWIMPath -Path $selectedWimOutputPath
+                    $finalWimPath = Move-WIMOutputFile -SourcePath $workspaceWimPath -DestinationPath $resolvedWimOutputPath -AllowOverwrite
+                    if ($finalWimPath -ine [System.IO.Path]::GetFullPath($workspaceWimPath)) {
+                        $script:PreserveWimPath = $null
+                    }
+                    Write-Host "Validated install.wim moved to: $finalWimPath" -ForegroundColor Green
+                }
+                catch {
+                    $wimMoveFailed = $true
+                    Write-Host "Failed to move install.wim: $($_.Exception.Message)" -ForegroundColor Red
+                    Write-Log -msg "WIM output move failed; original WIM retained at '$workspaceWimPath': $($_.Exception.Message)"
+                }
+            }
+            else {
+                Write-Host "Move cancelled. The WIM will remain in its current location." -ForegroundColor Yellow
+                Write-Log -msg "WIM output dialog was cancelled; retaining '$workspaceWimPath'"
+            }
+        }
+        else {
+            Write-Log -msg "User chose to keep install.wim at '$workspaceWimPath'"
+        }
+    }
+    else {
+        Write-Log -msg "NoPrompt is active and WimOutputPath was not supplied; retaining '$workspaceWimPath'"
+    }
+
+    if ($script:PreserveWimPath) {
+        Write-Log -msg "Retaining WIM as the only persistent item in the temporary workspace: $script:PreserveWimPath"
+    }
+
+    Write-Log -msg "Cleaning up WIM-only build resources"
+    try {
+        Remove-TempFiles
+    }
+    catch {
+        Write-Log -msg "WIM-only cleanup failed: $($_.Exception.Message)"
+    }
+
+    if ($wimMoveFailed) {
+        Write-Host "WIM-only build finished with an output move error. The original install.wim remains available at: $workspaceWimPath" -ForegroundColor Yellow
+        Pause
+        Exit 1
+    }
+
+    Write-Host ([Environment]::NewLine + "WIM-only build completed successfully.") -ForegroundColor Green
+    Write-Host "install.wim: $finalWimPath" -ForegroundColor Cyan
+    Write-Log -msg "WIM-only build completed successfully: $finalWimPath"
+    Write-Host
+    Pause
+    Exit 0
+}
+
 # Service boot.wim only after install.wim has been fully committed,
 # exported, and validated. TPM bypass and driver injection share one mount.
-$bootServicingRequested = ($DoTPMBypass -or $DoDriverIntegrate)
+$bootServicingRequested = ($BuildMode -eq "ISO" -and ($DoTPMBypass -or $DoDriverIntegrate))
 
 if ($bootServicingRequested) {
     Write-Host "Servicing boot.wim..." -ForegroundColor Cyan

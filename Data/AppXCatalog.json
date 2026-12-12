@@ -581,7 +581,7 @@
       ],
       "Category": "System",
       "Description": "Installs MSIX packages and provides WinGet",
-      "Protected": false
+      "Protected": true
     },
     {
       "Id": "edge",

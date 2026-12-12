@@ -21,6 +21,7 @@
     "webp-image-extension",
     "windows-terminal",
     "calculator",
+    "app-installer",
     "windows-app-runtime-main"
   ],
   "RemoveAllKnown": false

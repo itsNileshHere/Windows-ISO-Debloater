@@ -481,13 +481,11 @@ function Get-ImageIndex {
                     throw "ImageServicing returned incomplete image metadata for: $ImagePath"
                 }
 
-                $editionIdProperty = $image.PSObject.Properties['EditionId']
-                $editionId = if ($null -ne $editionIdProperty) { [string]$editionIdProperty.Value } else { "" }
-
+                # The all-images inventory contains only summary metadata.
+                # EditionId is retrieved later with Get-WindowsImage -Index for the final exported WIM.
                 [PSCustomObject]@{
                     Index = [int]$image.ImageIndex
                     ImageName = [string]$image.ImageName
-                    EditionId = $editionId
                 }
             }
         )
@@ -3791,13 +3789,31 @@ try {
 }
 
 $selectedEditionId = ""
-if ($selectedImage) {
-    $selectedEditionId = [string]$selectedImage.EditionId
-}
+$finalInstallWimPath = Join-Path $destinationPath 'sources\install.wim'
 
-if ([string]::IsNullOrWhiteSpace($selectedEditionId)) {
-    Write-Host "`nError: Unable to determine the selected Windows EditionId for the ISO volume label." -ForegroundColor Red
-    Write-Log -msg "ISO creation aborted: selected Windows EditionId is unavailable"
+try {
+    if (-not (Test-Path -LiteralPath $finalInstallWimPath -PathType Leaf)) {
+        throw "The final exported install.wim was not found at '$finalInstallWimPath'."
+    }
+
+    # The export step above reduces install.wim to the selected image, so its final index is always 1.
+    # Querying a specific index makes DISM return detailed metadata, including EditionId.
+    $finalImageInfo = @(Get-WIDImageInfo -ImagePath $finalInstallWimPath -Index 1)
+    if ($finalImageInfo.Count -ne 1) {
+        throw "Expected one image at index 1 in the final install.wim, but DISM returned $($finalImageInfo.Count) image(s)."
+    }
+
+    $editionIdProperty = $finalImageInfo[0].PSObject.Properties['EditionId']
+    if ($null -eq $editionIdProperty -or [string]::IsNullOrWhiteSpace([string]$editionIdProperty.Value)) {
+        throw "DISM did not return a non-empty EditionId for index 1 of the final install.wim."
+    }
+
+    $selectedEditionId = [string]$editionIdProperty.Value
+    Write-Log -msg "Resolved final install.wim EditionId from index 1: $selectedEditionId"
+}
+catch {
+    Write-Host "`nError: Unable to determine the selected Windows EditionId for the ISO volume label. $($_.Exception.Message)" -ForegroundColor Red
+    Write-Log -msg "ISO creation aborted: failed to query EditionId from final install.wim index 1. $($_.Exception.Message)"
     Remove-TempFiles
     Pause
     Exit 1

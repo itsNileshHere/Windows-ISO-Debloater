@@ -418,17 +418,33 @@ function Dismount-WIDImage {
 
 function Get-WIDImageInfo {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$ImagePath)
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ImagePath,
+
+        [Parameter()]
+        [ValidateRange(1, 2147483647)]
+        [int]$Index
+    )
 
     try {
-        $images = @(Get-WindowsImage -ImagePath $ImagePath -ErrorAction Stop)
+        if ($PSBoundParameters.ContainsKey('Index')) {
+            # DISM returns detailed metadata, including EditionId, when a specific index is requested.
+            $images = @(Get-WindowsImage -ImagePath $ImagePath -Index ([uint32]$Index) -ErrorAction Stop)
+        }
+        else {
+            # Without -Index, DISM returns the basic inventory for all images in the file.
+            $images = @(Get-WindowsImage -ImagePath $ImagePath -ErrorAction Stop)
+        }
     }
     catch {
-        throw "Unable to query image information for '$ImagePath': $($_.Exception.Message)"
+        $indexDescription = if ($PSBoundParameters.ContainsKey('Index')) { " at index $Index" } else { "" }
+        throw "Unable to query image information$indexDescription for '$ImagePath': $($_.Exception.Message)"
     }
 
     if ($images.Count -eq 0) {
-        throw "No images were returned for '$ImagePath'."
+        $indexDescription = if ($PSBoundParameters.ContainsKey('Index')) { " at index $Index" } else { "" }
+        throw "No images were returned$indexDescription for '$ImagePath'."
     }
 
     return $images

@@ -75,7 +75,7 @@ You can also use **Code → Download ZIP** on [this repository](https://github.c
 # Required for automated mode
 -noPrompt                         # Run without interactive prompts
 -isoPath "path\to\windows.iso"   # Source Windows ISO
--winEdition "Windows 11 Pro"      # Image name to process
+-winEdition 6                      # Numeric image index to process (from the listed install.wim/install.esd images)
 -outputISO "D:\ISO\output.iso"  # Destination ISO (required with -noPrompt)
 
 # Optional customization parameters
@@ -102,7 +102,7 @@ You can also use **Code → Download ZIP** on [this repository](https://github.c
 -useOscdimg "yes"                 # Use oscdimg.exe to create the ISO [Default: yes]
 ```
 
-When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. Any optional setting not supplied uses its documented default; AppX, Windows capability, and Windows package removal use their respective Recommended profiles when enabled. The Interactive AppX, Capabilities, and Windows Packages modes require a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply the matching `-AppxProfilePath`, `-CapabilitiesProfilePath`, or `-WindowsPackagesProfilePath`. Windows Packages removal is disabled by default and runs only when `-WindowsPackagesRemove yes` is supplied. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
+When `-noPrompt` is used, `-isoPath`, `-winEdition`, and `-outputISO` are required. `-winEdition` must be a positive numeric image index from the displayed `install.wim`/`install.esd` list; localized edition names are not accepted. Any optional setting not supplied uses its documented default; AppX, Windows capability, and Windows package removal use their respective Recommended profiles when enabled. The Interactive AppX, Capabilities, and Windows Packages modes require a desktop session and cannot be combined with `-noPrompt`. For unattended CustomProfile mode, supply the matching `-AppxProfilePath`, `-CapabilitiesProfilePath`, or `-WindowsPackagesProfilePath`. Windows Packages removal is disabled by default and runs only when `-WindowsPackagesRemove yes` is supplied. In interactive mode, the script asks about the options that have prompts and opens a **Save As** dialog for the output ISO.
 
 Examples:
 
@@ -138,7 +138,7 @@ Examples:
 .\isoDebloaterScript.ps1 -WindowsPackagesRemove yes -WindowsPackagesMode CustomProfile -WindowsPackagesProfilePath ".\Profiles\WindowsPackages\MyProfile.json"
 
 # Fully automated with the recommended AppX profile and defaults for other optional settings
-.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition "Windows 11 Pro" -outputISO "D:\ISO\Windows-custom.iso"
+.\isoDebloaterScript.ps1 -noPrompt -isoPath "C:\ISO\Windows.iso" -winEdition 6 -outputISO "D:\ISO\Windows-custom.iso"
 
 # Disable optimized image mounting and allow automatic Windows Updates
 .\isoDebloaterScript.ps1 -OptimizeMount no -DisableAutoUpdate no

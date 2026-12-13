@@ -38,6 +38,14 @@ if (-not $buildModeWasSpecified) {
     $BuildMode = "ISO"
 }
 
+if (-not [string]::IsNullOrWhiteSpace($winEdition)) {
+    $requestedEditionIndex = 0
+    if (-not [int]::TryParse($winEdition, [ref]$requestedEditionIndex) -or $requestedEditionIndex -lt 1) {
+        Write-Error "-winEdition must be a positive numeric image index (for example, -winEdition 6). Edition names are not supported."
+        Exit 1
+    }
+}
+
 # If -noPrompt is used, ensure required parameters are provided
 if ($noPrompt) {
     $requiredParameters = @("isoPath", "winEdition")
@@ -473,6 +481,8 @@ function Get-ImageIndex {
                     throw "ImageServicing returned incomplete image metadata for: $ImagePath"
                 }
 
+                # The all-images inventory contains only summary metadata.
+                # EditionId is retrieved later with Get-WindowsImage -Index for the final exported WIM.
                 [PSCustomObject]@{
                     Index = [int]$image.ImageIndex
                     ImageName = [string]$image.ImageName
@@ -489,14 +499,14 @@ function Get-ImageIndex {
     }
 }
 
-# Resolve the requested image edition or validate the interactively entered index.
+# Resolve the requested image index or validate the interactively entered index.
 function Resolve-ImageIndex {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
         [object[]]$Images,
 
-        [string]$Edition,
+        [string]$EditionIndex,
 
         [Parameter(Mandatory = $true)]
         [string]$Prompt
@@ -504,14 +514,19 @@ function Resolve-ImageIndex {
 
     $availableImages = ($Images | ForEach-Object { "$($_.Index). $($_.ImageName)" }) -join "; "
 
-    if (-not [string]::IsNullOrWhiteSpace($Edition)) {
-        $matchedImages = @($Images | Where-Object { $_.ImageName -ieq $Edition })
+    if (-not [string]::IsNullOrWhiteSpace($EditionIndex)) {
+        $parsedEditionIndex = 0
+        if (-not [int]::TryParse($EditionIndex, [ref]$parsedEditionIndex) -or $parsedEditionIndex -lt 1) {
+            throw "Requested image index '$EditionIndex' is invalid. Use a positive numeric index. Available images: $availableImages"
+        }
+
+        $matchedImages = @($Images | Where-Object { [int]$_.Index -eq $parsedEditionIndex })
         if ($matchedImages.Count -eq 1) {
             return [int]$matchedImages[0].Index
         }
 
         $reason = if ($matchedImages.Count -eq 0) { "was not found" } else { "matches multiple images" }
-        throw "Requested Windows edition '$Edition' $reason. Available images: $availableImages"
+        throw "Requested image index '$parsedEditionIndex' $reason. Available images: $availableImages"
     }
 
     $availableIndexes = ($Images | ForEach-Object { [string]$_.Index }) -join ", "
@@ -963,7 +978,7 @@ if (-not (Test-Path $installWimPath)) {
             foreach ($image in $esdInfo) {
                 Write-Host "$($image.Index). $($image.ImageName)"
             }
-            $sourceIndex = Resolve-ImageIndex -Images $esdInfo -Edition $winEdition -Prompt "`nEnter the index to convert and mount"
+            $sourceIndex = Resolve-ImageIndex -Images $esdInfo -EditionIndex $winEdition -Prompt "`nEnter the index to convert and mount"
             $selectedImage = $esdInfo | Where-Object { $_.Index -eq $sourceIndex } | Select-Object -First 1
             Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
             Write-Log -msg "Converting and Mounting image: $sourceIndex. $($selectedImage.ImageName)"
@@ -1010,7 +1025,7 @@ else {
         foreach ($image in $wimInfo) {
             Write-Host "$($image.Index). $($image.ImageName)"
         }
-        $sourceIndex = Resolve-ImageIndex -Images $wimInfo -Edition $winEdition -Prompt "`nEnter the index to mount"
+        $sourceIndex = Resolve-ImageIndex -Images $wimInfo -EditionIndex $winEdition -Prompt "`nEnter the index to mount"
         $selectedImage = $wimInfo | Where-Object { $_.Index -eq $sourceIndex } | Select-Object -First 1
         Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
         Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
@@ -3773,21 +3788,59 @@ try {
     Exit 1
 }
 
-$selectedEditionName = ""
-if ($selectedImage) {
-    $selectedEditionName = [string]$selectedImage.ImageName
-}
+$selectedEditionId = ""
+$windowsFamily = ""
+$finalInstallWimPath = Join-Path $destinationPath 'sources\install.wim'
 
-if ([string]::IsNullOrWhiteSpace($selectedEditionName)) {
-    Write-Host "`nError: Unable to determine the selected Windows edition for the ISO volume label." -ForegroundColor Red
-    Write-Log -msg "ISO creation aborted: selected Windows edition name is unavailable"
+try {
+    if (-not (Test-Path -LiteralPath $finalInstallWimPath -PathType Leaf)) {
+        throw "The final exported install.wim was not found at '$finalInstallWimPath'."
+    }
+
+    # The export step above reduces install.wim to the selected image, so its final index is always 1.
+    # Querying a specific index makes DISM return detailed metadata, including EditionId and Version.
+    $finalImageInfo = @(Get-WIDImageInfo -ImagePath $finalInstallWimPath -Index 1)
+    if ($finalImageInfo.Count -ne 1) {
+        throw "Expected one image at index 1 in the final install.wim, but DISM returned $($finalImageInfo.Count) image(s)."
+    }
+
+    $editionIdProperty = $finalImageInfo[0].PSObject.Properties['EditionId']
+    if ($null -eq $editionIdProperty -or [string]::IsNullOrWhiteSpace([string]$editionIdProperty.Value)) {
+        throw "DISM did not return a non-empty EditionId for index 1 of the final install.wim."
+    }
+
+    $versionProperty = $finalImageInfo[0].PSObject.Properties['Version']
+    if ($null -eq $versionProperty -or [string]::IsNullOrWhiteSpace([string]$versionProperty.Value)) {
+        throw "DISM did not return a Windows Version for index 1 of the final install.wim."
+    }
+
+    try {
+        $imageVersion = [version]([string]$versionProperty.Value)
+    }
+    catch {
+        throw "DISM returned an invalid Windows Version '$($versionProperty.Value)' for index 1 of the final install.wim."
+    }
+
+    if ($imageVersion.Major -ne 10 -or $imageVersion.Minor -ne 0 -or $imageVersion.Build -lt 1) {
+        throw "Unsupported Windows image version '$imageVersion'. Expected a Windows 10/11 image version (10.0.x)."
+    }
+
+    $selectedEditionId = [string]$editionIdProperty.Value
+    $windowsFamily = if ($imageVersion.Build -lt 22000) { "Windows 10" } else { "Windows 11" }
+
+    Write-Log -msg "Resolved final install.wim metadata: Version $imageVersion, family $windowsFamily, EditionId $selectedEditionId"
+}
+catch {
+    Write-Host "`nError: Unable to determine the selected Windows edition and version for the ISO volume label. $($_.Exception.Message)" -ForegroundColor Red
+    Write-Log -msg "ISO creation aborted: failed to query edition/version from final install.wim index 1. $($_.Exception.Message)"
     Remove-TempFiles
     Pause
     Exit 1
 }
 
-# Use the selected Windows edition as the ISO volume label, normalized for OSCDIMG.
-$isoVolumeLabel = [regex]::Replace($selectedEditionName.Trim(), '[^\p{L}\p{N} _-]+', '-')
+# Prefix the technical Windows EditionId with the family detected from the image build.
+$volumeLabelName = "$windowsFamily $selectedEditionId"
+$isoVolumeLabel = [regex]::Replace($volumeLabelName.Trim(), '[^A-Za-z0-9 _-]+', '-')
 $isoVolumeLabel = [regex]::Replace($isoVolumeLabel, '\s+', ' ')
 $trimVolumeLabelCharacters = [char[]]@(' ', '-')
 $isoVolumeLabel = $isoVolumeLabel.Trim($trimVolumeLabelCharacters)
@@ -3797,14 +3850,14 @@ if ($isoVolumeLabel.Length -gt 32) {
 }
 
 if ([string]::IsNullOrWhiteSpace($isoVolumeLabel)) {
-    Write-Host "`nError: The selected Windows edition cannot be used as an ISO volume label." -ForegroundColor Red
+    Write-Host "`nError: The selected Windows EditionId cannot be used as an ISO volume label." -ForegroundColor Red
     Write-Log -msg "ISO creation aborted: normalized ISO volume label is empty"
     Remove-TempFiles
     Pause
     Exit 1
 }
 
-Write-Log -msg "Selected Windows edition for ISO volume label: $selectedEditionName"
+Write-Log -msg "Selected Windows edition for ISO volume label: $volumeLabelName (Version $imageVersion)"
 Write-Log -msg "ISO volume label (maximum 32 characters): $isoVolumeLabel"
 Write-Log -msg "ISO output path set to: $ISOFile"
 

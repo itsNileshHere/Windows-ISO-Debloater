@@ -3789,6 +3789,7 @@ try {
 }
 
 $selectedEditionId = ""
+$windowsFamily = ""
 $finalInstallWimPath = Join-Path $destinationPath 'sources\install.wim'
 
 try {
@@ -3797,7 +3798,7 @@ try {
     }
 
     # The export step above reduces install.wim to the selected image, so its final index is always 1.
-    # Querying a specific index makes DISM return detailed metadata, including EditionId.
+    # Querying a specific index makes DISM return detailed metadata, including EditionId and Version.
     $finalImageInfo = @(Get-WIDImageInfo -ImagePath $finalInstallWimPath -Index 1)
     if ($finalImageInfo.Count -ne 1) {
         throw "Expected one image at index 1 in the final install.wim, but DISM returned $($finalImageInfo.Count) image(s)."
@@ -3808,19 +3809,38 @@ try {
         throw "DISM did not return a non-empty EditionId for index 1 of the final install.wim."
     }
 
+    $versionProperty = $finalImageInfo[0].PSObject.Properties['Version']
+    if ($null -eq $versionProperty -or [string]::IsNullOrWhiteSpace([string]$versionProperty.Value)) {
+        throw "DISM did not return a Windows Version for index 1 of the final install.wim."
+    }
+
+    try {
+        $imageVersion = [version]([string]$versionProperty.Value)
+    }
+    catch {
+        throw "DISM returned an invalid Windows Version '$($versionProperty.Value)' for index 1 of the final install.wim."
+    }
+
+    if ($imageVersion.Major -ne 10 -or $imageVersion.Minor -ne 0 -or $imageVersion.Build -lt 1) {
+        throw "Unsupported Windows image version '$imageVersion'. Expected a Windows 10/11 image version (10.0.x)."
+    }
+
     $selectedEditionId = [string]$editionIdProperty.Value
-    Write-Log -msg "Resolved final install.wim EditionId from index 1: $selectedEditionId"
+    $windowsFamily = if ($imageVersion.Build -lt 22000) { "Windows 10" } else { "Windows 11" }
+
+    Write-Log -msg "Resolved final install.wim metadata: Version $imageVersion, family $windowsFamily, EditionId $selectedEditionId"
 }
 catch {
-    Write-Host "`nError: Unable to determine the selected Windows EditionId for the ISO volume label. $($_.Exception.Message)" -ForegroundColor Red
-    Write-Log -msg "ISO creation aborted: failed to query EditionId from final install.wim index 1. $($_.Exception.Message)"
+    Write-Host "`nError: Unable to determine the selected Windows edition and version for the ISO volume label. $($_.Exception.Message)" -ForegroundColor Red
+    Write-Log -msg "ISO creation aborted: failed to query edition/version from final install.wim index 1. $($_.Exception.Message)"
     Remove-TempFiles
     Pause
     Exit 1
 }
 
-# Use the technical Windows EditionId as the ISO volume label, restricted to ASCII.
-$isoVolumeLabel = [regex]::Replace($selectedEditionId.Trim(), '[^A-Za-z0-9 _-]+', '-')
+# Prefix the technical Windows EditionId with the family detected from the image build.
+$volumeLabelName = "$windowsFamily $selectedEditionId"
+$isoVolumeLabel = [regex]::Replace($volumeLabelName.Trim(), '[^A-Za-z0-9 _-]+', '-')
 $isoVolumeLabel = [regex]::Replace($isoVolumeLabel, '\s+', ' ')
 $trimVolumeLabelCharacters = [char[]]@(' ', '-')
 $isoVolumeLabel = $isoVolumeLabel.Trim($trimVolumeLabelCharacters)
@@ -3837,7 +3857,7 @@ if ([string]::IsNullOrWhiteSpace($isoVolumeLabel)) {
     Exit 1
 }
 
-Write-Log -msg "Selected Windows EditionId for ISO volume label: $selectedEditionId"
+Write-Log -msg "Selected Windows edition for ISO volume label: $volumeLabelName (Version $imageVersion)"
 Write-Log -msg "ISO volume label (maximum 32 characters): $isoVolumeLabel"
 Write-Log -msg "ISO output path set to: $ISOFile"
 

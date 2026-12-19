@@ -2867,10 +2867,28 @@ if ($buildNumber -ge 22000) {
         # Modifying reg keys
         Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
         Write-Log -msg "Registry tweaks for RemoveAI"
+        $loadedHives = @()
+        $registryOperationFailure = $null
+        $registryUnloadFailures = @()
+        $registryHives = @(
+            [pscustomobject]@{ Name = "SOFTWARE"; MountPoint = "HKLM\zSOFTWARE"; Path = "$installMountDir\Windows\System32\config\SOFTWARE" }
+            [pscustomobject]@{ Name = "SYSTEM"; MountPoint = "HKLM\zSYSTEM"; Path = "$installMountDir\Windows\System32\config\SYSTEM" }
+            [pscustomobject]@{ Name = "NTUSER"; MountPoint = "HKLM\zNTUSER"; Path = "$installMountDir\Users\Default\ntuser.dat" }
+        )
+
         try {
-            reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
-            reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-            reg load HKLM\zNTUSER "$installMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
+            foreach ($hive in $registryHives) {
+                $regOutput = & reg.exe load $hive.MountPoint $hive.Path 2>&1
+                $loadExitCode = $LASTEXITCODE
+                $regOutput | Write-Log
+
+                if ($loadExitCode -ne 0) {
+                    throw "Failed to load RemoveAI registry hive '$($hive.Name)' (exit code $loadExitCode)."
+                }
+
+                $loadedHives += $hive
+                Write-Log -msg "Successfully loaded RemoveAI registry hive: $($hive.Name)"
+            }
 
             # Registry operations
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Explorer" /v "DisableSearchBoxSuggestions" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
@@ -3003,13 +3021,39 @@ if ($buildNumber -ge 22000) {
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "DisableRecall" /t REG_SZ /d "dism.exe /online /disable-feature /FeatureName:recall" /f 2>&1 | Write-Log
         }
         catch {
-            Write-Log -msg "Error modifying registry: $_"
+            $registryOperationFailure = $_
+            Write-Log -msg "Error modifying registry for RemoveAI: $($_.Exception.Message)"
+            throw
         }
         finally {
-            # Always unload registry hives regardless of errors
-            reg unload HKLM\zSOFTWARE 2>&1 | Write-Log
-            reg unload HKLM\zSYSTEM 2>&1 | Write-Log
-            reg unload HKLM\zNTUSER 2>&1 | Write-Log
+            Write-Log -msg "Unloading RemoveAI registry hives"
+            for ($i = $loadedHives.Count - 1; $i -ge 0; $i--) {
+                $hive = $loadedHives[$i]
+
+                try {
+                    $regOutput = & reg.exe unload $hive.MountPoint 2>&1
+                    $unloadExitCode = $LASTEXITCODE
+                    $regOutput | Write-Log
+
+                    if ($unloadExitCode -ne 0) {
+                        $unloadFailure = "Failed to unload RemoveAI registry hive '$($hive.Name)' (exit code $unloadExitCode)."
+                        Write-Log -msg $unloadFailure
+                        $registryUnloadFailures += $unloadFailure
+                    }
+                    else {
+                        Write-Log -msg "Successfully unloaded RemoveAI registry hive: $($hive.Name)"
+                    }
+                }
+                catch {
+                    $unloadFailure = "Failed to unload RemoveAI registry hive '$($hive.Name)': $($_.Exception.Message)"
+                    Write-Log -msg $unloadFailure
+                    $registryUnloadFailures += $unloadFailure
+                }
+            }
+
+            if ($registryUnloadFailures.Count -gt 0 -and -not $registryOperationFailure) {
+                throw "Failed to unload one or more RemoveAI registry hives: $($registryUnloadFailures -join '; ')"
+            }
         }
         Write-Host ("[OK] AI Components removed") -ForegroundColor Green
         Write-Log -msg "AI Components removal completed"
@@ -3019,15 +3063,35 @@ if ($buildNumber -ge 22000) {
 }
 
 # Registry Tweaks
-Write-Host ("`n[INFO] Loading Registry...") -ForegroundColor Cyan
-Write-Log -msg "Loading registry"
-reg load HKLM\zCOMPONENTS "$installMountDir\Windows\System32\config\COMPONENTS" 2>&1 | Write-Log
-reg load HKLM\zDEFAULT "$installMountDir\Windows\System32\config\default" 2>&1 | Write-Log
-reg load HKLM\zNTUSER "$installMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
-reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
-reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
+$loadedHives = @()
+$registryOperationFailure = $null
+$registryUnloadFailures = @()
+$registryHives = @(
+    [pscustomobject]@{ Name = "COMPONENTS"; MountPoint = "HKLM\zCOMPONENTS"; Path = "$installMountDir\Windows\System32\config\COMPONENTS" }
+    [pscustomobject]@{ Name = "DEFAULT"; MountPoint = "HKLM\zDEFAULT"; Path = "$installMountDir\Windows\System32\config\default" }
+    [pscustomobject]@{ Name = "NTUSER"; MountPoint = "HKLM\zNTUSER"; Path = "$installMountDir\Users\Default\ntuser.dat" }
+    [pscustomobject]@{ Name = "SOFTWARE"; MountPoint = "HKLM\zSOFTWARE"; Path = "$installMountDir\Windows\System32\config\SOFTWARE" }
+    [pscustomobject]@{ Name = "SYSTEM"; MountPoint = "HKLM\zSYSTEM"; Path = "$installMountDir\Windows\System32\config\SYSTEM" }
+)
 
-Write-Host ("[OK] Registry loaded") -ForegroundColor Green
+try {
+    Write-Host ("`n[INFO] Loading Registry...") -ForegroundColor Cyan
+    Write-Log -msg "Loading registry"
+
+    foreach ($hive in $registryHives) {
+        $regOutput = & reg.exe load $hive.MountPoint $hive.Path 2>&1
+        $loadExitCode = $LASTEXITCODE
+        $regOutput | Write-Log
+
+        if ($loadExitCode -ne 0) {
+            throw "Failed to load registry hive '$($hive.Name)' (exit code $loadExitCode)."
+        }
+
+        $loadedHives += $hive
+        Write-Log -msg "Successfully loaded registry hive: $($hive.Name)"
+    }
+
+    Write-Host ("[OK] Registry loaded") -ForegroundColor Green
 
 # Modify registry settings
 # Keep status alignment independent from package inventory and profiles.
@@ -3294,15 +3358,47 @@ if ($buildNumber -ge 22000) {
         Write-Log -msg "User folders restoration cancelled"
     }
 }
+}
+catch {
+    $registryOperationFailure = $_
+    Write-Log -msg "Registry servicing error: $($_.Exception.Message)"
+    throw
+}
+finally {
+    Write-Host ("`n[INFO] Unloading Registry...") -ForegroundColor Cyan
+    Write-Log -msg "Unloading registry"
 
-Write-Host ("`n[INFO] Unloading Registry...") -ForegroundColor Cyan
-Write-Log -msg "Unloading registry"
-reg unload HKLM\zCOMPONENTS 2>&1 | Write-Log
-reg unload HKLM\zDEFAULT 2>&1 | Write-Log
-reg unload HKLM\zNTUSER 2>&1 | Write-Log
-reg unload HKLM\zSOFTWARE 2>&1 | Write-Log
-reg unload HKLM\zSYSTEM 2>&1 | Write-Log
+    for ($i = $loadedHives.Count - 1; $i -ge 0; $i--) {
+        $hive = $loadedHives[$i]
+
+        try {
+            $regOutput = & reg.exe unload $hive.MountPoint 2>&1
+            $unloadExitCode = $LASTEXITCODE
+            $regOutput | Write-Log
+
+            if ($unloadExitCode -ne 0) {
+                $unloadFailure = "Failed to unload registry hive '$($hive.Name)' (exit code $unloadExitCode)."
+                Write-Log -msg $unloadFailure
+                $registryUnloadFailures += $unloadFailure
+            }
+            else {
+                Write-Log -msg "Successfully unloaded registry hive: $($hive.Name)"
+            }
+        }
+        catch {
+            $unloadFailure = "Failed to unload registry hive '$($hive.Name)': $($_.Exception.Message)"
+            Write-Log -msg $unloadFailure
+            $registryUnloadFailures += $unloadFailure
+        }
+    }
+
+    if ($registryUnloadFailures.Count -gt 0 -and -not $registryOperationFailure) {
+        throw "Failed to unload one or more registry hives: $($registryUnloadFailures -join '; ')"
+    }
+}
+
 Write-Host ("[OK] Success") -ForegroundColor Green
+
 
 # Integrate Intel RST/VMD Drivers into install.wim first.
 # The same extracted source is retained for the later, separate boot.wim mount.

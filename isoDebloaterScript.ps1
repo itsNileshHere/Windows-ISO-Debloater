@@ -170,7 +170,7 @@ Start-Sleep -Milliseconds 800
 # Select the build mode after the banner and introductory notes, before ISO-only modules are loaded.
 if (-not $buildModeWasSpecified -and -not $noPrompt) {
     while ($true) {
-        $buildModeAnswer = (Read-Host "Would you like to build only .wim (no full .iso) (y/N) ?").Trim()
+        $buildModeAnswer = (Read-Host "Process the Windows image without building an ISO (WIMOnly; standalone WIM/ESD output) (y/N)?").Trim()
         if ([string]::IsNullOrWhiteSpace($buildModeAnswer) -or $buildModeAnswer -match '^[Nn]$') {
             $BuildMode = "ISO"
             break
@@ -179,8 +179,12 @@ if (-not $buildModeWasSpecified -and -not $noPrompt) {
             $BuildMode = "WIMOnly"
             break
         }
-        Write-Warning "Invalid input. Enter 'y' for WIM-only or 'n' for a full ISO (default: n)."
+        Write-Warning "Invalid input. Enter 'y' for WIMOnly (no ISO) or 'n' for a full ISO (default: n)."
     }
+}
+
+if ($BuildMode -eq "WIMOnly") {
+    Write-Host "WIMOnly mode: no ISO will be created. The result will be a separate WIM (default) or ESD image." -ForegroundColor Cyan
 }
 
 if ($BuildMode -eq "ISO" -and -not [string]::IsNullOrWhiteSpace($WimOutputPath)) {
@@ -370,10 +374,13 @@ function Remove-TempFiles {
             $preservePath = [System.IO.Path]::GetFullPath($script:PreserveWimPath)
             $stagingRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $script:WorkRoot -ChildPath 'winlite'))
             $sourcesRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $stagingRoot -ChildPath 'sources'))
-            $expectedWimPath = [System.IO.Path]::GetFullPath((Join-Path -Path $sourcesRoot -ChildPath 'install.wim'))
+            $expectedImagePaths = @(
+                [System.IO.Path]::GetFullPath((Join-Path -Path $sourcesRoot -ChildPath 'install.wim'))
+                [System.IO.Path]::GetFullPath((Join-Path -Path $sourcesRoot -ChildPath 'install.esd'))
+            )
 
-            if ($preservePath -ine $expectedWimPath) {
-                throw "Refusing to preserve a WIM outside the expected WIM-only workspace: '$preservePath'."
+            if ($expectedImagePaths -notcontains $preservePath) {
+                throw "Refusing to preserve an image outside the expected WIM-only workspace: '$preservePath'."
             }
 
             foreach ($item in @(Get-ChildItem -LiteralPath $script:WorkRoot -Force -ErrorAction Stop)) {
@@ -392,7 +399,7 @@ function Remove-TempFiles {
                 }
             }
 
-            Write-Log -msg "Temporary workspace cleaned; validated WIM retained at: $preservePath"
+            Write-Log -msg "Temporary workspace cleaned; validated image retained at: $preservePath"
         }
         else {
             Remove-Item -LiteralPath $script:WorkRoot -Recurse -Force -ErrorAction Stop
@@ -662,17 +669,21 @@ function Select-OutputWIMFile {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$CurrentWimPath
+        [string]$CurrentWimPath,
+
+        [ValidateSet("wim", "esd")]
+        [string]$ImageExtension = "wim"
     )
 
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.SaveFileDialog
     $dialog.InitialDirectory = Split-Path -Path $CurrentWimPath -Parent
-    $dialog.Filter = "WIM files (*.wim)|*.wim"
-    $dialog.Title = "Save modified Windows install.wim"
-    $dialog.DefaultExt = "wim"
+    $dialogFormat = $ImageExtension.ToUpperInvariant()
+    $dialog.Filter = "$dialogFormat files (*.$ImageExtension)|*.$ImageExtension"
+    $dialog.Title = "Save modified Windows install.$ImageExtension"
+    $dialog.DefaultExt = $ImageExtension
     $dialog.AddExtension = $true
-    $dialog.FileName = "install.wim"
+    $dialog.FileName = "install.$ImageExtension"
     $dialog.OverwritePrompt = $true
     $dialog.CheckPathExists = $true
     $dialog.RestoreDirectory = $true
@@ -688,21 +699,42 @@ function Select-OutputWIMFile {
     }
 }
 
-# Resolve an explicit output filename or path to an absolute .wim path.
+# Resolve an explicit output filename or path using the selected image extension.
 function Resolve-OutputWIMPath {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$Path
+        [string]$Path,
+
+        [ValidateSet("wim", "esd")]
+        [string]$ImageExtension = "wim"
     )
 
     if ([string]::IsNullOrWhiteSpace($Path)) {
-        throw "The output WIM path cannot be empty."
+        throw "The output image path cannot be empty."
     }
 
     $requestedPath = $Path.Trim()
-    if ([System.IO.Path]::GetExtension($requestedPath) -ine ".wim") {
-        $requestedPath += ".wim"
+    $requestedDirectory = Split-Path -Path $requestedPath -Parent
+    $fileName = Split-Path -Path $requestedPath -Leaf
+
+    # Strip existing WIM/ESD suffixes to avoid names such as image.esd.wim.
+    while ([System.IO.Path]::GetExtension($fileName) -imatch '^\\.(wim|esd)$') {
+        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
+    }
+    if ([System.IO.Path]::GetExtension($fileName)) {
+        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
+    }
+    if ([string]::IsNullOrWhiteSpace($fileName)) {
+        throw "The output image filename is invalid."
+    }
+
+    $normalizedFileName = "$fileName.$ImageExtension"
+    if ([string]::IsNullOrWhiteSpace($requestedDirectory)) {
+        $requestedPath = $normalizedFileName
+    }
+    else {
+        $requestedPath = Join-Path -Path $requestedDirectory -ChildPath $normalizedFileName
     }
 
     if ([System.IO.Path]::IsPathRooted($requestedPath)) {
@@ -717,7 +749,7 @@ function Resolve-OutputWIMPath {
         throw "Output directory does not exist: $parentDirectory"
     }
     if (Test-Path -LiteralPath $resolvedPath -PathType Container) {
-        throw "The output WIM path refers to a directory: $resolvedPath"
+        throw "The output image path refers to a directory: $resolvedPath"
     }
 
     return $resolvedPath
@@ -733,6 +765,9 @@ function Move-WIMOutputFile {
         [Parameter(Mandatory = $true)]
         [string]$DestinationPath,
 
+        [ValidateSet("wim", "esd")]
+        [string]$ImageExtension = "wim",
+
         [switch]$AllowOverwrite
     )
 
@@ -743,7 +778,7 @@ function Move-WIMOutputFile {
         return $sourceFullPath
     }
     if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
-        throw "The source WIM does not exist: $sourceFullPath"
+        throw "The source image does not exist: $sourceFullPath"
     }
 
     $destinationDirectory = Split-Path -Path $destinationFullPath -Parent
@@ -751,11 +786,11 @@ function Move-WIMOutputFile {
         throw "Output directory does not exist: $destinationDirectory"
     }
     if ((Test-Path -LiteralPath $destinationFullPath) -and -not $AllowOverwrite) {
-        throw "The destination WIM already exists: $destinationFullPath"
+        throw "The destination image already exists: $destinationFullPath"
     }
 
     $token = [guid]::NewGuid().ToString('N')
-    $temporaryPath = Join-Path -Path $destinationDirectory -ChildPath (".install.$token.tmp.wim")
+    $temporaryPath = Join-Path -Path $destinationDirectory -ChildPath (".install.$token.tmp.$ImageExtension")
     $backupPath = "$temporaryPath.bak"
 
     try {
@@ -764,12 +799,12 @@ function Move-WIMOutputFile {
         $sourceLength = (Get-Item -LiteralPath $sourceFullPath -ErrorAction Stop).Length
         $temporaryLength = (Get-Item -LiteralPath $temporaryPath -ErrorAction Stop).Length
         if ($temporaryLength -ne $sourceLength) {
-            throw "Copied WIM size mismatch. Source: $sourceLength bytes; destination: $temporaryLength bytes."
+            throw "Copied image size mismatch. Source: $sourceLength bytes; destination: $temporaryLength bytes."
         }
 
         $validatedImages = @(Test-WIDImage -ImagePath $temporaryPath)
-        if ($validatedImages.Count -lt 1) {
-            throw "The copied destination WIM did not contain any valid images."
+        if ($validatedImages.Count -ne 1 -or $validatedImages[0].Index -ne 1) {
+            throw "The copied destination image must contain exactly one image at index 1."
         }
 
         if (Test-Path -LiteralPath $destinationFullPath -PathType Leaf) {
@@ -781,7 +816,11 @@ function Move-WIMOutputFile {
 
         $destinationLength = (Get-Item -LiteralPath $destinationFullPath -ErrorAction Stop).Length
         if ($destinationLength -ne $sourceLength) {
-            throw "Destination WIM size mismatch after replacement."
+            throw "Destination image size mismatch after replacement."
+        }
+        $destinationImages = @(Test-WIDImage -ImagePath $destinationFullPath)
+        if ($destinationImages.Count -ne 1 -or $destinationImages[0].Index -ne 1) {
+            throw "The destination image failed final validation."
         }
 
         if (Test-Path -LiteralPath $backupPath -PathType Leaf) {
@@ -790,7 +829,7 @@ function Move-WIMOutputFile {
 
         # Delete the source only after the destination has been copied and verified.
         Remove-Item -LiteralPath $sourceFullPath -Force -ErrorAction Stop
-        Write-Log -msg "Validated WIM moved from '$sourceFullPath' to '$destinationFullPath'"
+        Write-Log -msg "Validated image moved from '$sourceFullPath' to '$destinationFullPath'"
         return $destinationFullPath
     }
     catch {
@@ -803,7 +842,7 @@ function Move-WIMOutputFile {
                 [System.IO.File]::Move($backupPath, $destinationFullPath)
             }
             catch {
-                Write-Log -msg "Could not restore the previous destination WIM from '$backupPath': $($_.Exception.Message)"
+                Write-Log -msg "Could not restore the previous destination image from '$backupPath': $($_.Exception.Message)"
             }
         }
         throw
@@ -814,6 +853,7 @@ function Move-WIMOutputFile {
         }
     }
 }
+
 
 if ($isoPath) {$isoFilePath = $isoPath}     # If ISO path is provided as parameter
 else {$isoFilePath = Select-ISOFile}        # Prompt user to select ISO file
@@ -1087,10 +1127,17 @@ $DoDisableDeviceEncryption = Get-ParameterValue -ParameterValue $DisableDeviceEn
 $DoUserFoldersEnable = Get-ParameterValue -ParameterValue $UserFoldersEnable -DefaultValue $true -Question "Enable user folders?" -Description "Recommended: Enables Desktop, Documents, etc."
 $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -DefaultValue $false -Question "Integrate Intel RST/VMD drivers?" -Description "Optional: Helps with Intel VMD storage controllers"
 if ($BuildMode -eq "WIMOnly") {
-    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Use recovery compression for the exported WIM?" -Description "Slower export with stronger compression."
+    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Export the selected Windows edition as ESD instead of WIM?" -Description "WIM is the standard format and default; ESD uses Recovery compression."
 }
 else {
-    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
+    $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Export the Windows install image as ESD instead of WIM?" -Description "WIM is the standard format and default; ESD uses Recovery compression."
+}
+
+$selectedOutputFormat = if ($DoESDConvert) { "ESD" } else { "WIM" }
+Write-Host "Selected output format: $selectedOutputFormat" -ForegroundColor Cyan
+Write-Log -msg "Selected output format: $selectedOutputFormat"
+if ($DoESDConvert) {
+    Write-Log -msg "Selected ESD compression type: Recovery"
 }
 
 $DoUseOscdimg = $false
@@ -3518,88 +3565,133 @@ catch {
 }
 
 Write-Log -msg "Exporting image"
-$tempWimPath = "$destinationPath\sources\install_temp.wim"
-$exportSuccess = $false
+$sourceWimPath = Join-Path -Path $destinationPath -ChildPath 'sources\install.wim'
+$imageExtension = if ($DoESDConvert) { "esd" } else { "wim" }
+$selectedOutputFormat = $imageExtension.ToUpperInvariant()
+$tempImagePath = Join-Path -Path $destinationPath -ChildPath "sources\install_temp.$imageExtension"
+$finalInstallImagePath = Join-Path -Path $destinationPath -ChildPath "sources\install.$imageExtension"
+$exportBackupPath = "$finalInstallImagePath.export-backup"
+$script:PreserveWimPath = $sourceWimPath
+$finalImageValidated = $false
+$publishedImage = $false
 
+Write-Log -msg "Selected output format: $selectedOutputFormat"
+Write-Log -msg "Temporary export path: $tempImagePath"
 if ($DoESDConvert) {
-    Write-Host ("`n[INFO] Compressing image to esd...") -ForegroundColor Cyan
-    Write-Log -msg "Compressing image to esd"
-    try {
-        Export-WIDImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -CompressionType Recovery -DismPath $script:NativeDismPath -CheckIntegrity -UseNativeDism
-        $exportSuccess = $true
-        Write-Host ("[OK] Compression completed") -ForegroundColor Green
-        Write-Log -msg "Compression completed"
-    } catch {
-        Write-Host "Compression failed with error: $_" -ForegroundColor Red
-        Write-Log -msg "Compression failed with error: $_"
-    }
+    Write-Host ([Environment]::NewLine + "[INFO] Exporting image to ESD with Recovery compression...") -ForegroundColor Cyan
+    Write-Log -msg "Export compression type: Recovery"
 }
 else {
-    Write-Host ("`n[INFO] Exporting image to wim...") -ForegroundColor Cyan
-    Write-Log -msg "Exporting image to wim"
-    try {
-        Export-WIDImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -CompressionType Maximum -DismPath $script:NativeDismPath -CheckIntegrity -UseNativeDism:$DoUseDISM
-        if (Test-Path $tempWimPath) {
-            $exportSuccess = $true
-            Write-Host ("[OK] Export completed successfully") -ForegroundColor Green
-            Write-Log -msg "Export completed successfully"
-        } else {
-            Write-Host "Export failed - temp WIM not found" -ForegroundColor Red
-            Write-Log -msg "Export failed - temp WIM not found"
-        }
-    } catch {
-        Write-Host "Export failed with error: $_" -ForegroundColor Red
-        Write-Log -msg "Export failed with error: $_"
-    }
+    Write-Host ([Environment]::NewLine + "[INFO] Exporting image to WIM...") -ForegroundColor Cyan
+    Write-Log -msg "Export compression type: Maximum"
 }
 
-if ($exportSuccess) {
-    Remove-Item -Path "$destinationPath\sources\install.wim" -Force
-    Move-Item -Path $tempWimPath -Destination "$destinationPath\sources\install.wim" -Force
-
-    if (-not (Test-Path "$destinationPath\sources\install.wim")) {
-        Write-Host "Error: Unable to create the WIM file. Check logs for details." -ForegroundColor Red
-        Write-Log -msg "Final install.wim missing"
-        Remove-TempFiles
-        Pause
-        Exit
-    } else {
-        Write-Log -msg "WIM file successfully replaced"
-    }
-} else {
-    Write-Host "Error: Unable to export modified WIM file. Check logs for details." -ForegroundColor Red
-    Write-Log -msg "WIM export failed, original WIM file preserved"
-    Remove-TempFiles
-    Pause
-    Exit
-}
-
-# Validate the exported install.wim before allowing any later servicing or ISO creation.
 try {
-    $wimPath = @(Test-WIDImage -ImagePath (Join-Path $destinationPath 'sources\install.wim'))
-    Write-Host ("[OK] WIM file validation successful: $($wimPath.Count) images found") -ForegroundColor Green
-    Write-Log -msg "WIM validation passed: $($wimPath.Count) image(s) found"
+    if ($DoESDConvert) {
+        Export-WIDImage -SourceImagePath $sourceWimPath -SourceIndex $sourceIndex -DestinationImagePath $tempImagePath -CompressionType Recovery -DismPath $script:NativeDismPath -CheckIntegrity -UseNativeDism
+    }
+    else {
+        Export-WIDImage -SourceImagePath $sourceWimPath -SourceIndex $sourceIndex -DestinationImagePath $tempImagePath -CompressionType Maximum -DismPath $script:NativeDismPath -CheckIntegrity -UseNativeDism:$DoUseDISM
+    }
 
-    # Preserve the existing post-export filesystem sync and settling delay.
-    [System.IO.File]::OpenWrite((Join-Path $destinationPath 'sources\install.wim')).Close()
+    if (-not (Test-Path -LiteralPath $tempImagePath -PathType Leaf)) {
+        throw "Temporary $selectedOutputFormat export was not created at '$tempImagePath'."
+    }
+    $temporaryImage = Get-Item -LiteralPath $tempImagePath -ErrorAction Stop
+    if ($temporaryImage.Length -le 0) {
+        throw "Temporary $selectedOutputFormat export is empty: '$tempImagePath'."
+    }
+
+    $exportedImages = @(Test-WIDImage -ImagePath $tempImagePath)
+    if ($exportedImages.Count -ne 1 -or $exportedImages[0].Index -ne 1) {
+        throw "Temporary $selectedOutputFormat export must contain exactly the selected edition at index 1."
+    }
+    Write-Host ("[OK] $selectedOutputFormat export validated: one image at index 1") -ForegroundColor Green
+    Write-Log -msg "$selectedOutputFormat export validation passed: one image at index 1"
+
+    # Keep the working install.wim (or previous install.esd) until the new export is verified.
+    if (Test-Path -LiteralPath $finalInstallImagePath -PathType Leaf) {
+        [System.IO.File]::Replace($tempImagePath, $finalInstallImagePath, $exportBackupPath, $true)
+    }
+    else {
+        [System.IO.File]::Move($tempImagePath, $finalInstallImagePath)
+    }
+    $publishedImage = $true
+
+    $finalImages = @(Test-WIDImage -ImagePath $finalInstallImagePath)
+    if ($finalImages.Count -ne 1 -or $finalImages[0].Index -ne 1) {
+        throw "Final $selectedOutputFormat image failed validation; expected exactly one image at index 1."
+    }
+    $finalImageValidated = $true
+    Write-Log -msg "Final $selectedOutputFormat image validation passed: $finalInstallImagePath"
+
+    if ($DoESDConvert) {
+        # The verified ESD is now the selected output; only now remove the working WIM.
+        $script:PreserveWimPath = $finalInstallImagePath
+        Remove-Item -LiteralPath $sourceWimPath -Force -ErrorAction Stop
+    }
+    elseif ($BuildMode -eq "WIMOnly") {
+        $script:PreserveWimPath = $finalInstallImagePath
+    }
+    else {
+        $script:PreserveWimPath = $null
+    }
+
+    if (Test-Path -LiteralPath $exportBackupPath -PathType Leaf) {
+        Remove-Item -LiteralPath $exportBackupPath -Force -ErrorAction Stop
+    }
+
+    [System.IO.File]::OpenWrite($finalInstallImagePath).Close()
     Start-Sleep -Seconds 3
+    Write-Host ("[OK] Final $selectedOutputFormat image is ready: $finalInstallImagePath") -ForegroundColor Green
+    Write-Log -msg "Final output path: $finalInstallImagePath"
 }
 catch {
-    Write-Host "Error: WIM file validation failed - $($_.Exception.Message)" -ForegroundColor Red
-    Write-Log -msg "WIM validation failed; aborting before boot.wim servicing and ISO creation: $($_.Exception.Message)"
+    $exportError = $_
+    if (-not $finalImageValidated) {
+        if (Test-Path -LiteralPath $exportBackupPath -PathType Leaf) {
+            try {
+                if (Test-Path -LiteralPath $finalInstallImagePath -PathType Leaf) {
+                    Remove-Item -LiteralPath $finalInstallImagePath -Force -ErrorAction Stop
+                }
+                [System.IO.File]::Move($exportBackupPath, $finalInstallImagePath)
+            }
+            catch {
+                Write-Log -msg "Failed to restore the previous image from '$exportBackupPath': $($_.Exception.Message)"
+            }
+        }
+        elseif ($publishedImage -and $finalInstallImagePath -ine $sourceWimPath -and (Test-Path -LiteralPath $finalInstallImagePath -PathType Leaf)) {
+            Remove-Item -LiteralPath $finalInstallImagePath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($finalImageValidated -and (Test-Path -LiteralPath $finalInstallImagePath -PathType Leaf)) {
+        $script:PreserveWimPath = $finalInstallImagePath
+    }
+    elseif (Test-Path -LiteralPath $sourceWimPath -PathType Leaf) {
+        $script:PreserveWimPath = $sourceWimPath
+    }
+    else {
+        $script:PreserveWimPath = $null
+    }
+
+    Write-Host "Error: $selectedOutputFormat export or validation failed - $($exportError.Exception.Message)" -ForegroundColor Red
+    Write-Log -msg "$selectedOutputFormat export or validation failed: $($exportError.Exception.Message)"
+    if ($script:PreserveWimPath) {
+        Write-Log -msg "Preserving the last verified working image at: $script:PreserveWimPath"
+    }
 
     try {
         Dismount-DiskImage -ImagePath $isoFilePath -ErrorAction Stop | Out-Null
     }
     catch {
-        Write-Log -msg "Failed to dismount the source ISO after WIM validation failure: $_"
+        Write-Log -msg "Failed to dismount the source ISO after export failure: $_"
     }
-
     try {
         Remove-TempFiles
     }
     catch {
-        Write-Log -msg "Temporary workspace or mount directory was preserved after WIM validation failure: $_"
+        Write-Log -msg "Temporary workspace or mount directory was preserved after export failure: $($_.Exception.Message)"
     }
 
     Pause
@@ -3607,79 +3699,96 @@ catch {
 }
 
 if ($BuildMode -eq "WIMOnly") {
-    $workspaceWimPath = Join-Path -Path $destinationPath -ChildPath 'sources\install.wim'
-    $finalWimPath = $workspaceWimPath
-    $script:PreserveWimPath = $workspaceWimPath
-    $wimMoveFailed = $false
+    $workspaceImagePath = $finalInstallImagePath
+    $imageFileName = "install.$imageExtension"
+    $finalImageOutputPath = $workspaceImagePath
+    $script:PreserveWimPath = $workspaceImagePath
+    $imageMoveFailed = $false
 
     if (-not [string]::IsNullOrWhiteSpace($WimOutputPath)) {
         try {
-            # An explicit output path is an instruction to move without further prompts.
-            # Replace an existing destination atomically only after the copied WIM validates.
-            $resolvedWimOutputPath = Resolve-OutputWIMPath -Path $WimOutputPath
-            $finalWimPath = Move-WIMOutputFile -SourcePath $workspaceWimPath -DestinationPath $resolvedWimOutputPath -AllowOverwrite
+            # The existing WimOutputPath parameter accepts either WIM or ESD output.
+            $resolvedImageOutputPath = Resolve-OutputWIMPath -Path $WimOutputPath -ImageExtension $imageExtension
+            $finalImageOutputPath = Move-WIMOutputFile -SourcePath $workspaceImagePath -DestinationPath $resolvedImageOutputPath -ImageExtension $imageExtension -AllowOverwrite
 
-            if ($finalWimPath -ine [System.IO.Path]::GetFullPath($workspaceWimPath)) {
+            if ($finalImageOutputPath -ine [System.IO.Path]::GetFullPath($workspaceImagePath)) {
                 $script:PreserveWimPath = $null
             }
-            Write-Host "Validated install.wim moved to: $finalWimPath" -ForegroundColor Green
+            Write-Host "Validated $imageFileName saved to: $finalImageOutputPath" -ForegroundColor Green
+            Write-Log -msg "Final output path: $finalImageOutputPath"
         }
         catch {
-            $wimMoveFailed = $true
-            Write-Host "Failed to move install.wim: $($_.Exception.Message)" -ForegroundColor Red
-            Write-Log -msg "WIM output move failed; original WIM retained at '$workspaceWimPath': $($_.Exception.Message)"
+            $imageMoveFailed = $true
+            Write-Host "Failed to save $($imageFileName): $($_.Exception.Message)" -ForegroundColor Red
+            Write-Log -msg "Image output move failed; validated image retained at '$workspaceImagePath': $($_.Exception.Message)"
         }
     }
-    elseif (-not $noPrompt) {
-        Write-Host ([Environment]::NewLine + "install.wim has been successfully created. What would you like to do?") -ForegroundColor Cyan
+    elseif ($noPrompt) {
+        # With no explicit destination, place the standalone image in the caller's working directory.
+        $defaultOutputPath = Join-Path -Path (Get-Location).Path -ChildPath $imageFileName
+        try {
+            $finalImageOutputPath = Move-WIMOutputFile -SourcePath $workspaceImagePath -DestinationPath $defaultOutputPath -ImageExtension $imageExtension
+
+            if ($finalImageOutputPath -ine [System.IO.Path]::GetFullPath($workspaceImagePath)) {
+                $script:PreserveWimPath = $null
+            }
+            Write-Log -msg "NoPrompt output saved to current working directory: $finalImageOutputPath"
+        }
+        catch {
+            $imageMoveFailed = $true
+            Write-Host "Failed to save $($imageFileName) to the current working directory: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Log -msg "NoPrompt output move failed; validated image retained at '$workspaceImagePath': $($_.Exception.Message)"
+        }
+    }
+    else {
+        Write-Host ([Environment]::NewLine + "$imageFileName has been successfully created. What would you like to do?") -ForegroundColor Cyan
         Write-Host "  1. Keep the file in its current location."
         Write-Host "  2. Move the file to another location."
 
-        $moveWim = $false
+        $moveImage = $false
         while ($true) {
-            $wimAction = (Read-Host "Choose 1 or 2 (default: 1)").Trim()
-            if ([string]::IsNullOrWhiteSpace($wimAction) -or $wimAction -eq "1") {
+            $imageAction = (Read-Host "Choose 1 or 2 (default: 1)").Trim()
+            if ([string]::IsNullOrWhiteSpace($imageAction) -or $imageAction -eq "1") {
                 break
             }
-            if ($wimAction -eq "2") {
-                $moveWim = $true
+            if ($imageAction -eq "2") {
+                $moveImage = $true
                 break
             }
             Write-Warning "Invalid input. Enter 1 to keep the file or 2 to move it."
         }
 
-        if ($moveWim) {
-            $selectedWimOutputPath = Select-OutputWIMFile -CurrentWimPath $workspaceWimPath
-            if (-not [string]::IsNullOrWhiteSpace($selectedWimOutputPath)) {
+        if ($moveImage) {
+            $selectedImageOutputPath = Select-OutputWIMFile -CurrentWimPath $workspaceImagePath -ImageExtension $imageExtension
+            if (-not [string]::IsNullOrWhiteSpace($selectedImageOutputPath)) {
                 try {
-                    $resolvedWimOutputPath = Resolve-OutputWIMPath -Path $selectedWimOutputPath
-                    $finalWimPath = Move-WIMOutputFile -SourcePath $workspaceWimPath -DestinationPath $resolvedWimOutputPath -AllowOverwrite
-                    if ($finalWimPath -ine [System.IO.Path]::GetFullPath($workspaceWimPath)) {
+                    $resolvedImageOutputPath = Resolve-OutputWIMPath -Path $selectedImageOutputPath -ImageExtension $imageExtension
+                    $finalImageOutputPath = Move-WIMOutputFile -SourcePath $workspaceImagePath -DestinationPath $resolvedImageOutputPath -ImageExtension $imageExtension -AllowOverwrite
+
+                    if ($finalImageOutputPath -ine [System.IO.Path]::GetFullPath($workspaceImagePath)) {
                         $script:PreserveWimPath = $null
                     }
-                    Write-Host "Validated install.wim moved to: $finalWimPath" -ForegroundColor Green
+                    Write-Host "Validated $imageFileName saved to: $finalImageOutputPath" -ForegroundColor Green
+                    Write-Log -msg "Final output path: $finalImageOutputPath"
                 }
                 catch {
-                    $wimMoveFailed = $true
-                    Write-Host "Failed to move install.wim: $($_.Exception.Message)" -ForegroundColor Red
-                    Write-Log -msg "WIM output move failed; original WIM retained at '$workspaceWimPath': $($_.Exception.Message)"
+                    $imageMoveFailed = $true
+                    Write-Host "Failed to save $($imageFileName): $($_.Exception.Message)" -ForegroundColor Red
+                    Write-Log -msg "Image output move failed; validated image retained at '$workspaceImagePath': $($_.Exception.Message)"
                 }
             }
             else {
-                Write-Host "Move cancelled. The WIM will remain in its current location." -ForegroundColor Yellow
-                Write-Log -msg "WIM output dialog was cancelled; retaining '$workspaceWimPath'"
+                Write-Host "Move cancelled. The image will remain in its current location." -ForegroundColor Yellow
+                Write-Log -msg "Image output dialog was cancelled; retaining '$workspaceImagePath'"
             }
         }
         else {
-            Write-Log -msg "User chose to keep install.wim at '$workspaceWimPath'"
+            Write-Log -msg "User chose to keep $imageFileName at '$workspaceImagePath'"
         }
-    }
-    else {
-        Write-Log -msg "NoPrompt is active and WimOutputPath was not supplied; retaining '$workspaceWimPath'"
     }
 
     if ($script:PreserveWimPath) {
-        Write-Log -msg "Retaining WIM as the only persistent item in the temporary workspace: $script:PreserveWimPath"
+        Write-Log -msg "Retaining $selectedOutputFormat as the only persistent item in the temporary workspace: $script:PreserveWimPath"
     }
 
     Write-Log -msg "Cleaning up WIM-only build resources"
@@ -3690,15 +3799,15 @@ if ($BuildMode -eq "WIMOnly") {
         Write-Log -msg "WIM-only cleanup failed: $($_.Exception.Message)"
     }
 
-    if ($wimMoveFailed) {
-        Write-Host "WIM-only build finished with an output move error. The original install.wim remains available at: $workspaceWimPath" -ForegroundColor Yellow
+    if ($imageMoveFailed) {
+        Write-Host "WIM-only build finished with an output move error. The validated $imageFileName remains available at: $workspaceImagePath" -ForegroundColor Yellow
         Pause
         Exit 1
     }
 
     Write-Host ([Environment]::NewLine + "WIM-only build completed successfully.") -ForegroundColor Green
-    Write-Host "install.wim: $finalWimPath" -ForegroundColor Cyan
-    Write-Log -msg "WIM-only build completed successfully: $finalWimPath"
+    Write-Host "$($imageFileName): $finalImageOutputPath" -ForegroundColor Cyan
+    Write-Log -msg "WIM-only build completed successfully: $finalImageOutputPath"
     Write-Host
     Pause
     Exit 0
@@ -3886,35 +3995,35 @@ try {
 
 $selectedEditionId = ""
 $windowsFamily = ""
-$finalInstallWimPath = Join-Path $destinationPath 'sources\install.wim'
+$finalInstallImageName = "install.$imageExtension"
 
 try {
-    if (-not (Test-Path -LiteralPath $finalInstallWimPath -PathType Leaf)) {
-        throw "The final exported install.wim was not found at '$finalInstallWimPath'."
+    if (-not (Test-Path -LiteralPath $finalInstallImagePath -PathType Leaf)) {
+        throw "The final exported $selectedOutputFormat image was not found at '$finalInstallImagePath'."
     }
 
-    # The export step above reduces install.wim to the selected image, so its final index is always 1.
-    # Querying a specific index makes DISM return detailed metadata, including EditionId and Version.
-    $finalImageInfo = @(Get-WIDImageInfo -ImagePath $finalInstallWimPath -Index 1)
+    # The export step above reduces the install image to the selected edition at index 1.
+    # Querying that index makes DISM return metadata, including EditionId and Version.
+    $finalImageInfo = @(Get-WIDImageInfo -ImagePath $finalInstallImagePath -Index 1)
     if ($finalImageInfo.Count -ne 1) {
-        throw "Expected one image at index 1 in the final install.wim, but DISM returned $($finalImageInfo.Count) image(s)."
+        throw "Expected one image at index 1 in the final $selectedOutputFormat image, but DISM returned $($finalImageInfo.Count) image(s)."
     }
 
     $editionIdProperty = $finalImageInfo[0].PSObject.Properties['EditionId']
     if ($null -eq $editionIdProperty -or [string]::IsNullOrWhiteSpace([string]$editionIdProperty.Value)) {
-        throw "DISM did not return a non-empty EditionId for index 1 of the final install.wim."
+        throw "DISM did not return a non-empty EditionId for index 1 of the final $selectedOutputFormat image."
     }
 
     $versionProperty = $finalImageInfo[0].PSObject.Properties['Version']
     if ($null -eq $versionProperty -or [string]::IsNullOrWhiteSpace([string]$versionProperty.Value)) {
-        throw "DISM did not return a Windows Version for index 1 of the final install.wim."
+        throw "DISM did not return a Windows Version for index 1 of the final $selectedOutputFormat image."
     }
 
     try {
         $imageVersion = [version]([string]$versionProperty.Value)
     }
     catch {
-        throw "DISM returned an invalid Windows Version '$($versionProperty.Value)' for index 1 of the final install.wim."
+        throw "DISM returned an invalid Windows Version '$($versionProperty.Value)' for index 1 of the final $selectedOutputFormat image."
     }
 
     if ($imageVersion.Major -ne 10 -or $imageVersion.Minor -ne 0 -or $imageVersion.Build -lt 1) {
@@ -3924,11 +4033,11 @@ try {
     $selectedEditionId = [string]$editionIdProperty.Value
     $windowsFamily = if ($imageVersion.Build -lt 22000) { "Windows 10" } else { "Windows 11" }
 
-    Write-Log -msg "Resolved final install.wim metadata: Version $imageVersion, family $windowsFamily, EditionId $selectedEditionId"
+    Write-Log -msg "Resolved final $selectedOutputFormat image metadata: Version $imageVersion, family $windowsFamily, EditionId $selectedEditionId"
 }
 catch {
     Write-Host "`nError: Unable to determine the selected Windows edition and version for the ISO volume label. $($_.Exception.Message)" -ForegroundColor Red
-    Write-Log -msg "ISO creation aborted: failed to query edition/version from final install.wim index 1. $($_.Exception.Message)"
+    Write-Log -msg "ISO creation aborted: failed to query edition/version from final $selectedOutputFormat image index 1. $($_.Exception.Message)"
     Remove-TempFiles
     Pause
     Exit 1
@@ -4153,7 +4262,7 @@ if (Test-Path -Path $ISOFile) {
         $verifyMntResult = Mount-DiskImage -ImagePath "$ISOFile" -PassThru
         $verifyDrive = ($verifyMntResult | Get-Volume).DriveLetter
         $isoMountPoint = "${verifyDrive}:\"
-        $reqFiles = @("sources\install.wim", "sources\boot.wim", "boot\bcd", "boot\boot.sdi", "bootmgr", "bootmgr.efi", "efi\microsoft\boot\efisys.bin")
+        $reqFiles = @("sources\$finalInstallImageName", "sources\boot.wim", "boot\bcd", "boot\boot.sdi", "bootmgr", "bootmgr.efi", "efi\microsoft\boot\efisys.bin")
         $missingFiles = $reqFiles | Where-Object { -not (Test-Path (Join-Path $isoMountPoint $_)) }
 
         Dismount-DiskImage -ImagePath "$ISOFile" 2>&1 | Write-Log

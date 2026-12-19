@@ -722,9 +722,6 @@ function Resolve-OutputWIMPath {
     while ([System.IO.Path]::GetExtension($fileName) -imatch '^\.(wim|esd)$') {
         $fileName = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
     }
-    if ([System.IO.Path]::GetExtension($fileName)) {
-        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
-    }
     if ([string]::IsNullOrWhiteSpace($fileName)) {
         throw "The output image filename is invalid."
     }

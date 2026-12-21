@@ -452,14 +452,41 @@ function Get-WIDImageInfo {
 
 function Get-WIDProvisionedAppxPackages {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$MountPath)
+    param(
+        [Parameter(Mandatory = $true)][string]$MountPath,
+        [string]$DismPath,
+        [switch]$UseNativeDism
+    )
 
-    try {
-        return @(Get-AppxProvisionedPackage -Path $MountPath -ErrorAction Stop)
+    if ($UseNativeDism) {
+        if ([string]::IsNullOrWhiteSpace($DismPath) -or -not (Test-Path -LiteralPath $DismPath -PathType Leaf)) {
+            throw 'A valid DismPath is required for native provisioned AppX inventory.'
+        }
+        $output = @(& $DismPath "/Image:$MountPath" /Get-ProvisionedAppxPackages /English 2>&1)
+        $exitCode = $LASTEXITCODE
+        $text = $output | Out-String
+        if ($exitCode -ne 0) { throw "Native DISM AppX inventory failed with exit code $exitCode." }
+
+        $records = New-Object System.Collections.Generic.List[object]
+        $blocks = [regex]::Matches($text, '(?ms)^\s*PackageName\s*:\s*(?<PackageName>[^\r\n]+)(?<Details>.*?)(?=^\s*PackageName\s*:|\z)')
+        foreach ($block in $blocks) {
+            $details = $block.Groups['Details'].Value
+            $display = [regex]::Match($details, '(?im)^\s*DisplayName\s*:\s*(?<Value>[^\r\n]+)')
+            $version = [regex]::Match($details, '(?im)^\s*Version\s*:\s*(?<Value>[^\r\n]+)')
+            $records.Add([PSCustomObject]@{
+                PackageName = $block.Groups['PackageName'].Value.Trim()
+                DisplayName = if ($display.Success) { $display.Groups['Value'].Value.Trim() } else { $null }
+                Version = if ($version.Success) { $version.Groups['Value'].Value.Trim() } else { $null }
+            })
+        }
+        if ($records.Count -eq 0 -and $text -notmatch '(?i)No provisioned app packages|No packages were found') {
+            throw "Unable to parse native DISM provisioned AppX inventory for '$MountPath'."
+        }
+        return $records.ToArray()
     }
-    catch {
-        throw "Unable to inventory provisioned AppX packages in '$MountPath': $($_.Exception.Message)"
-    }
+
+    try { return @(Get-AppxProvisionedPackage -Path $MountPath -ErrorAction Stop) }
+    catch { throw "Unable to inventory provisioned AppX packages in '$MountPath': $($_.Exception.Message)" }
 }
 
 function Get-WIDWindowsPackages {
@@ -598,19 +625,79 @@ function Remove-WIDProvisionedAppxPackage {
     $dismArguments = @("/Image:$MountPath", '/Remove-ProvisionedAppxPackage', "/PackageName:$PackageName")
 
     $verifyCompletion = {
-        $matches = @(Get-AppxProvisionedPackage -Path $MountPath -ErrorAction Stop | Where-Object {
+        $matches = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism | Where-Object {
             [string]::Equals([string]$_.PackageName, $PackageName, [System.StringComparison]::OrdinalIgnoreCase)
         })
         return ($matches.Count -eq 0)
     }
     $verifySafeToRetry = {
-        $matches = @(Get-AppxProvisionedPackage -Path $MountPath -ErrorAction Stop | Where-Object {
+        $matches = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism | Where-Object {
             [string]::Equals([string]$_.PackageName, $PackageName, [System.StringComparison]::OrdinalIgnoreCase)
         })
         return ($matches.Count -eq 1)
     }
 
     Invoke-WIDServicingOperation -PowerShellCommand $powerShellCommand -DismPath $DismPath -DismArguments $dismArguments -VerifyCompletion $verifyCompletion -VerifySafeToRetry $verifySafeToRetry -PowerShellCommandName 'Remove-AppxProvisionedPackage' -Operation "removal of provisioned AppX '$PackageName' from '$MountPath'" -UseNativeDism:$UseNativeDism -AcceptCompletedPowerShellFailure
+}
+
+
+function Add-WIDProvisionedAppxPackage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$MountPath,
+        [Parameter(Mandatory = $true)][string]$PackagePath,
+        [Parameter(Mandatory = $true)][string]$LicensePath,
+        [string[]]$DependencyPackagePath = @(),
+        [Parameter(Mandatory = $true)][string]$DismPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedIdentityName,
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+        [switch]$UseNativeDism
+    )
+
+    if (-not (Test-Path -LiteralPath $MountPath -PathType Container)) {
+        throw "Mounted image does not exist: '$MountPath'."
+    }
+    foreach ($filePath in (@($PackagePath, $LicensePath) + @($DependencyPackagePath))) {
+        if ([string]::IsNullOrWhiteSpace($filePath) -or -not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+            throw "Required AppX provisioning file is missing: '$filePath'."
+        }
+    }
+
+    $expectedPrefix = '{0}_{1}_' -f $ExpectedIdentityName, $ExpectedVersion
+    $verifyCompletion = {
+        $inventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
+        $matches = @($inventory | Where-Object {
+            ([string]$_.PackageName).StartsWith($expectedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+            ([string]$_.DisplayName -ieq $ExpectedIdentityName -and [string]$_.Version -eq $ExpectedVersion)
+        })
+        return ($matches.Count -eq 1)
+    }
+    $verifySafeToRetry = {
+        $inventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
+        $matches = @($inventory | Where-Object {
+            ([string]$_.PackageName).StartsWith($expectedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+            ([string]$_.DisplayName -ieq $ExpectedIdentityName -and [string]$_.Version -eq $ExpectedVersion)
+        })
+        return ($matches.Count -eq 0)
+    }
+
+    $dependencies = @($DependencyPackagePath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $dismArguments = @("/Image:$MountPath", '/Add-ProvisionedAppxPackage', "/PackagePath:$PackagePath", "/LicensePath:$LicensePath", '/Region:all')
+    foreach ($dependency in $dependencies) { $dismArguments += "/DependencyPackagePath:$dependency" }
+
+    $powerShellCommand = {
+        $parameters = @{
+            Path = $MountPath
+            PackagePath = $PackagePath
+            LicensePath = $LicensePath
+            Regions = 'all'
+            ErrorAction = 'Stop'
+        }
+        if ($dependencies.Count -gt 0) { $parameters.DependencyPackagePath = $dependencies }
+        Add-AppxProvisionedPackage @parameters | Out-Null
+    }
+
+    Invoke-WIDServicingOperation -PowerShellCommand $powerShellCommand -DismPath $DismPath -DismArguments $dismArguments -VerifyCompletion $verifyCompletion -VerifySafeToRetry $verifySafeToRetry -PowerShellCommandName 'Add-AppxProvisionedPackage' -Operation "provisioning of '$ExpectedIdentityName' version $ExpectedVersion into '$MountPath'" -UseNativeDism:$UseNativeDism -AcceptCompletedPowerShellFailure
 }
 
 function Remove-WIDWindowsPackage {
@@ -836,4 +923,4 @@ function Remove-WIDMountDirectory {
     Remove-Item -LiteralPath $MountPath -Force -ErrorAction Stop
 }
 
-Export-ModuleMember -Function Get-WIDRegisteredMounts, Assert-WIDMountState, Invoke-WIDServicingOperation, Mount-WIDImage, Dismount-WIDImage, Get-WIDImageInfo, Get-WIDProvisionedAppxPackages, Get-WIDWindowsPackages, Get-WIDWindowsCapabilities, Get-WIDImageDetails, Export-WIDImage, Remove-WIDProvisionedAppxPackage, Remove-WIDWindowsPackage, Remove-WIDWindowsCapability, Add-WIDWindowsDriver, Invoke-WIDComponentCleanup, Test-WIDImage, Remove-WIDMountDirectory
+Export-ModuleMember -Function Get-WIDRegisteredMounts, Assert-WIDMountState, Invoke-WIDServicingOperation, Mount-WIDImage, Dismount-WIDImage, Get-WIDImageInfo, Get-WIDProvisionedAppxPackages, Get-WIDWindowsPackages, Get-WIDWindowsCapabilities, Get-WIDImageDetails, Export-WIDImage, Remove-WIDProvisionedAppxPackage, Add-WIDProvisionedAppxPackage, Remove-WIDWindowsPackage, Remove-WIDWindowsCapability, Add-WIDWindowsDriver, Invoke-WIDComponentCleanup, Test-WIDImage, Remove-WIDMountDirectory

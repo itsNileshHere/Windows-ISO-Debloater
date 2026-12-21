@@ -230,8 +230,8 @@ function Invoke-WIDServicingOperation {
         }
     }
 
-    # Only long-running lifecycle/cleanup operations are allowed to write native
-    # DISM output to the console. Keep all other operation output silent.
+    # Long-running DISM operations with useful progress output explicitly opt in.
+    # Keep native output silent for all other operations.
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
@@ -580,7 +580,7 @@ function Export-WIDImage {
     }
 
     $nativeOnly = ($UseNativeDism -or $CompressionType -eq 'Recovery')
-    Invoke-WIDServicingOperation -PowerShellCommand $powerShellCommand -DismPath $DismPath -DismArguments $dismArguments -VerifyCompletion $verifyCompletion -VerifySafeToRetry $verifySafeToRetry -PowerShellCommandName 'Export-WindowsImage' -Operation "export of '$SourceImagePath' index $SourceIndex to '$DestinationImagePath'" -UseNativeDism:$nativeOnly -AcceptCompletedPowerShellFailure
+    Invoke-WIDServicingOperation -PowerShellCommand $powerShellCommand -DismPath $DismPath -DismArguments $dismArguments -VerifyCompletion $verifyCompletion -VerifySafeToRetry $verifySafeToRetry -PowerShellCommandName 'Export-WindowsImage' -Operation "export of '$SourceImagePath' index $SourceIndex to '$DestinationImagePath'" -UseNativeDism:$nativeOnly -AcceptCompletedPowerShellFailure -ShowNativeOutput:$nativeOnly
 }
 
 function Remove-WIDProvisionedAppxPackage {

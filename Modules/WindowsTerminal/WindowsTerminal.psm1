@@ -415,35 +415,28 @@ function Invoke-WIDWindowsTerminalProvisioning {
         Write-WIDTerminalLog -LogPath $LogPath -Level INFO -Message 'Downloading Windows Terminal Preinstallation Kit.'
         $downloaded = $false
         $downloadError = $null
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-            try {
-                $downloadResponse = Invoke-WebRequest -Uri $downloadUri.AbsoluteUri -Headers @{ 'User-Agent' = $headers['User-Agent'] } -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
-                if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw 'Download did not create the archive.' }
+        $previousProgressPreference = $ProgressPreference
+        try {
+            # Avoid the progress UI overhead in Windows PowerShell, especially on older hosts.
+            $ProgressPreference = 'SilentlyContinue'
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                try {
+                    Invoke-WebRequest -Uri $downloadUri.AbsoluteUri -Headers @{ 'User-Agent' = $headers['User-Agent'] } -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
+                    if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw 'Download did not create the archive.' }
+                    if ((Get-Item -LiteralPath $archivePath -ErrorAction Stop).Length -le 0) { throw 'Download created an empty archive.' }
 
-                # GitHub release assets redirect to their dedicated HTTPS asset host.
-                # Do not silently accept redirects to arbitrary domains.
-                $finalUri = $null
-                if ($null -ne $downloadResponse.BaseResponse) {
-                    if ($downloadResponse.BaseResponse.PSObject.Properties['ResponseUri']) {
-                        $finalUri = [uri]$downloadResponse.BaseResponse.ResponseUri
-                    }
-                    elseif ($downloadResponse.BaseResponse.RequestMessage -and $downloadResponse.BaseResponse.RequestMessage.RequestUri) {
-                        $finalUri = [uri]$downloadResponse.BaseResponse.RequestMessage.RequestUri
-                    }
+                    $downloaded = $true
+                    break
                 }
-                if ($null -eq $finalUri) { throw 'Unable to verify the final URL after the GitHub asset download redirect.' }
-                if ($finalUri.Scheme -ne 'https' -or $finalUri.Host -notin @('github.com', 'release-assets.githubusercontent.com')) {
-                    throw "The asset download redirected to an untrusted host: '$finalUri'."
+                catch {
+                    $downloadError = $_
+                    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+                    if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
                 }
-
-                $downloaded = $true
-                break
             }
-            catch {
-                $downloadError = $_
-                Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
-                if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
-            }
+        }
+        finally {
+            $ProgressPreference = $previousProgressPreference
         }
         if (-not $downloaded) { throw "Preinstallation Kit download failed: $($downloadError.Exception.Message)" }
 

@@ -468,15 +468,29 @@ function Get-WIDProvisionedAppxPackages {
         if ($exitCode -ne 0) { throw "Native DISM AppX inventory failed with exit code $exitCode." }
 
         $records = New-Object System.Collections.Generic.List[object]
-        $blocks = [regex]::Matches($text, '(?ms)^\s*PackageName\s*:\s*(?<PackageName>[^\r\n]+)(?<Details>.*?)(?=^\s*PackageName\s*:|\z)')
+        # DISM reports DisplayName, Version, Architecture, ResourceID and PackageName
+        # as one record. Begin at DisplayName to keep fields from adjacent records separate.
+        $blocks = [regex]::Matches(
+            $text,
+            '(?ims)^[ \t]*Display\s*Name\s*:\s*(?<DisplayName>[^\r\n]+)(?<Details>.*?)(?=^[ \t]*Display\s*Name\s*:|\z)'
+        )
         foreach ($block in $blocks) {
             $details = $block.Groups['Details'].Value
-            $display = [regex]::Match($details, '(?im)^\s*DisplayName\s*:\s*(?<Value>[^\r\n]+)')
-            $version = [regex]::Match($details, '(?im)^\s*Version\s*:\s*(?<Value>[^\r\n]+)')
+            $version = [regex]::Match($details, '(?im)^[ \t]*Version\s*:\s*(?<Value>[^\r\n]+)')
+            $architecture = [regex]::Match($details, '(?im)^[ \t]*Architecture\s*:\s*(?<Value>[^\r\n]+)')
+            $resourceId = [regex]::Match($details, '(?im)^[ \t]*Resource\s*ID\s*:\s*(?<Value>[^\r\n]*)')
+            $packageName = [regex]::Match($details, '(?im)^[ \t]*Package\s*Name\s*:\s*(?<Value>[^\r\n]+)')
+
+            if (-not $packageName.Success) {
+                throw "Unable to parse native DISM AppX record for '$MountPath': PackageName is missing."
+            }
+
             $records.Add([PSCustomObject]@{
-                PackageName = $block.Groups['PackageName'].Value.Trim()
-                DisplayName = if ($display.Success) { $display.Groups['Value'].Value.Trim() } else { $null }
+                DisplayName = $block.Groups['DisplayName'].Value.Trim()
                 Version = if ($version.Success) { $version.Groups['Value'].Value.Trim() } else { $null }
+                Architecture = if ($architecture.Success) { $architecture.Groups['Value'].Value.Trim() } else { $null }
+                ResourceId = if ($resourceId.Success) { $resourceId.Groups['Value'].Value.Trim() } else { $null }
+                PackageName = $packageName.Groups['Value'].Value.Trim()
             })
         }
         if ($records.Count -eq 0 -and $text -notmatch '(?i)No provisioned app packages|No packages were found') {
@@ -651,6 +665,7 @@ function Add-WIDProvisionedAppxPackage {
         [Parameter(Mandatory = $true)][string]$DismPath,
         [Parameter(Mandatory = $true)][string]$ExpectedIdentityName,
         [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+        [ValidateSet('x86','x64','arm64')][string]$ExpectedArchitecture,
         [switch]$UseNativeDism
     )
 
@@ -663,22 +678,56 @@ function Add-WIDProvisionedAppxPackage {
         }
     }
 
-    $expectedPrefix = '{0}_{1}_' -f $ExpectedIdentityName, $ExpectedVersion
-    $verifyCompletion = {
+    $identityPrefix = '{0}_' -f $ExpectedIdentityName
+    # AppX full name is Name_Version_Architecture_ResourceId_PublisherId.
+    # ResourceId is an empty segment for the base package (double underscore).
+    $packageNamePattern = '^' + [regex]::Escape($ExpectedIdentityName) + '_(?<Version>\d+\.\d+\.\d+\.\d+)_(?<Architecture>[^_]+)_(?<ResourceId>[^_]*)_(?<PublisherId>[^_]+)$'
+    $getIdentityRecords = {
         $inventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
-        $matches = @($inventory | Where-Object {
-            ([string]$_.PackageName).StartsWith($expectedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
-            ([string]$_.DisplayName -ieq $ExpectedIdentityName -and [string]$_.Version -eq $ExpectedVersion)
+        return @($inventory | Where-Object {
+            ([string]$_.PackageName).StartsWith($identityPrefix, [System.StringComparison]::OrdinalIgnoreCase)
         })
+    }
+    $getExpectedBaseRecords = {
+        $identityRecords = @(& $getIdentityRecords)
+        $baseRecords = New-Object System.Collections.Generic.List[object]
+        foreach ($record in $identityRecords) {
+            $packageName = [string]$record.PackageName
+            $packageMatch = [regex]::Match($packageName, $packageNamePattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            if (-not $packageMatch.Success) {
+                throw "Unable to parse provisioned AppX package identity '$packageName'."
+            }
+
+            $packageVersion = $packageMatch.Groups['Version'].Value
+            $packageArchitecture = $packageMatch.Groups['Architecture'].Value
+            $resourceId = $packageMatch.Groups['ResourceId'].Value
+            if ($packageVersion -ne $ExpectedVersion) { continue }
+            if (-not [string]::IsNullOrWhiteSpace($resourceId) -and $resourceId -ne '~') { continue }
+            if ($ExpectedArchitecture -and
+                $packageArchitecture -ine $ExpectedArchitecture -and
+                $packageArchitecture -ine 'neutral') { continue }
+
+            $baseRecords.Add([PSCustomObject]@{
+                PackageName = $packageName
+                Version = $packageVersion
+                Architecture = $packageArchitecture
+            })
+        }
+
+        $specificRecords = @($baseRecords | Where-Object { [string]$_.Architecture -ieq $ExpectedArchitecture })
+        if ($ExpectedArchitecture -and $specificRecords.Count -gt 0) { return $specificRecords }
+        if ($ExpectedArchitecture) {
+            return @($baseRecords | Where-Object { [string]$_.Architecture -ieq 'neutral' })
+        }
+        return $baseRecords.ToArray()
+    }
+    $verifyCompletion = {
+        $matches = @(& $getExpectedBaseRecords)
         return ($matches.Count -eq 1)
     }
     $verifySafeToRetry = {
-        $inventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
-        $matches = @($inventory | Where-Object {
-            ([string]$_.PackageName).StartsWith($expectedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
-            ([string]$_.DisplayName -ieq $ExpectedIdentityName -and [string]$_.Version -eq $ExpectedVersion)
-        })
-        return ($matches.Count -eq 0)
+        $records = @(& $getIdentityRecords)
+        return ($records.Count -eq 0)
     }
 
     $dependencies = @($DependencyPackagePath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })

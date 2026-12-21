@@ -340,6 +340,49 @@ function Resolve-WIDTerminalDependencies {
     return $resolved.ToArray()
 }
 
+function Get-WIDTerminalBasePackageRecords {
+    param(
+        [object[]]$Inventory,
+        [Parameter(Mandatory = $true)][string]$IdentityName,
+        [Parameter(Mandatory = $true)][ValidateSet('x86','x64','arm64')][string]$Architecture,
+        [string]$Version
+    )
+
+    $identityPrefix = '{0}_' -f $IdentityName
+    # AppX full name is Name_Version_Architecture_ResourceId_PublisherId.
+    # An empty ResourceId is represented by the double underscore before PublisherId.
+    $packagePattern = '^' + [regex]::Escape($IdentityName) + '_(?<Version>\d+\.\d+\.\d+\.\d+)_(?<Architecture>[^_]+)_(?<ResourceId>[^_]*)_(?<PublisherId>[^_]+)$'
+    $baseRecords = New-Object System.Collections.Generic.List[object]
+
+    foreach ($record in $Inventory) {
+        $packageName = [string]$record.PackageName
+        if (-not $packageName.StartsWith($identityPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+
+        $packageMatch = [regex]::Match($packageName, $packagePattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $packageMatch.Success) {
+            throw "Unable to parse provisioned Terminal package identity '$packageName'."
+        }
+
+        $packageVersion = $packageMatch.Groups['Version'].Value
+        $packageArchitecture = $packageMatch.Groups['Architecture'].Value
+        $resourceId = $packageMatch.Groups['ResourceId'].Value
+
+        if ($Version -and $packageVersion -ne $Version) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($resourceId) -and $resourceId -ne '~') { continue }
+        if ($packageArchitecture -ine $Architecture -and $packageArchitecture -ine 'neutral') { continue }
+
+        $baseRecords.Add([PSCustomObject]@{
+            PackageName = $packageName
+            Version = $packageVersion
+            Architecture = $packageArchitecture
+        })
+    }
+
+    $specificRecords = @($baseRecords | Where-Object { [string]$_.Architecture -ieq $Architecture })
+    if ($specificRecords.Count -gt 0) { return $specificRecords }
+    return @($baseRecords | Where-Object { [string]$_.Architecture -ieq 'neutral' })
+}
+
 function Invoke-WIDWindowsTerminalProvisioning {
     [CmdletBinding()]
     param(
@@ -541,19 +584,12 @@ function Invoke-WIDWindowsTerminalProvisioning {
         Write-WIDTerminalLog -LogPath $LogPath -Level INFO -Message "DISM backend=$(if ($UseNativeDism) { 'Native DISM' } else { 'PowerShell DISM with native fallback' })"
 
         $inventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
-        $existing = @($inventory | Where-Object {
-            ([string]$_.PackageName -match '^(?i:Microsoft\.WindowsTerminal)_') -or
-            ([string]$_.DisplayName -ieq 'Microsoft.WindowsTerminal')
-        })
+        $existing = @(Get-WIDTerminalBasePackageRecords -Inventory $inventory -IdentityName $bundle.IdentityName -Architecture $targetArchitecture)
         if ($existing.Count -gt 1) {
-            throw ('Multiple Terminal package records are present; refusing wildcard removal: ' + (($existing | ForEach-Object { $_.PackageName }) -join '; '))
+            throw ('Multiple base Terminal packages are present for architecture ' + $targetArchitecture + ': ' + (($existing | ForEach-Object { $_.PackageName }) -join '; '))
         }
         if ($existing.Count -eq 1) {
             $existingVersionText = [string]$existing[0].Version
-            if (-not $existingVersionText) {
-                $match = [regex]::Match([string]$existing[0].PackageName, '^Microsoft\.WindowsTerminal_(?<Version>\d+\.\d+\.\d+\.\d+)_', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-                if ($match.Success) { $existingVersionText = $match.Groups['Version'].Value }
-            }
             $existingVersion = [version]'0.0.0.0'
             if (-not [version]::TryParse($existingVersionText, [ref]$existingVersion)) {
                 throw "Unable to determine existing Terminal version from '$($existing[0].PackageName)'."
@@ -571,21 +607,15 @@ function Invoke-WIDWindowsTerminalProvisioning {
         }
 
         Write-WIDTerminalLog -LogPath $LogPath -Level INFO -Message 'Provisioning Windows Terminal into offline image.'
-        Add-WIDProvisionedAppxPackage -MountPath $MountPath -PackagePath $bundle.Path -LicensePath $licensePath -DependencyPackagePath $dependencies -DismPath $DismPath -UseNativeDism:$UseNativeDism -ExpectedIdentityName $bundle.IdentityName -ExpectedVersion ([string]$terminalVersion)
+        Add-WIDProvisionedAppxPackage -MountPath $MountPath -PackagePath $bundle.Path -LicensePath $licensePath -DependencyPackagePath $dependencies -DismPath $DismPath -UseNativeDism:$UseNativeDism -ExpectedIdentityName $bundle.IdentityName -ExpectedVersion ([string]$terminalVersion) -ExpectedArchitecture $targetArchitecture
 
         $finalInventory = @(Get-WIDProvisionedAppxPackages -MountPath $MountPath -DismPath $DismPath -UseNativeDism:$UseNativeDism)
-        $final = @($finalInventory | Where-Object {
-            ([string]$_.PackageName -match '^(?i:Microsoft\.WindowsTerminal)_') -or
-            ([string]$_.DisplayName -ieq 'Microsoft.WindowsTerminal')
-        })
-        if ($final.Count -ne 1) { throw "Provisioning finished but final inventory found $($final.Count) Terminal records." }
-        $finalVersionText = [string]$final[0].Version
-        if (-not $finalVersionText) {
-            $match = [regex]::Match([string]$final[0].PackageName, '^Microsoft\.WindowsTerminal_(?<Version>\d+\.\d+\.\d+\.\d+)_', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-            if ($match.Success) { $finalVersionText = $match.Groups['Version'].Value }
-        }
-        if ($finalVersionText -ne [string]$terminalVersion) {
-            throw "Final provisioned version mismatch: expected $terminalVersion, found '$finalVersionText'."
+        $final = @(Get-WIDTerminalBasePackageRecords -Inventory $finalInventory -IdentityName $bundle.IdentityName -Architecture $targetArchitecture -Version ([string]$terminalVersion))
+        if ($final.Count -ne 1) {
+            $found = @($finalInventory | Where-Object {
+                ([string]$_.PackageName).StartsWith(('{0}_' -f $bundle.IdentityName), [System.StringComparison]::OrdinalIgnoreCase)
+            } | ForEach-Object { $_.PackageName }) -join '; '
+            throw "Provisioning finished but the expected base Terminal package was not uniquely verified. Expected version=$terminalVersion, architecture=$targetArchitecture; package records: $found"
         }
 
         Write-WIDTerminalLog -LogPath $LogPath -Level OK -Message "Windows Terminal provisioned and verified: $terminalVersion"

@@ -177,7 +177,8 @@ function Get-WIDTerminalInnerPackageInfo {
 
 function Test-WIDTerminalPublisher {
     param([Parameter(Mandatory = $true)][string]$Publisher)
-    return ($Publisher -match '(?i)Microsoft Corporation')
+    # Anchor the subject CN so a similarly named third-party publisher cannot pass.
+    return ($Publisher -match '(?i)^CN=Microsoft Corporation(?:,|$)')
 }
 
 function Test-WIDTerminalSignature {
@@ -189,8 +190,8 @@ function Test-WIDTerminalSignature {
     if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
         throw "Package signature is invalid for '$Path' (status: $($signature.Status))."
     }
-    if ($signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') {
-        throw "Package '$Path' is not signed by Microsoft Corporation."
+    if ($signature.SignerCertificate.Subject -notmatch '(?i)^CN=Microsoft Corporation(?:,|$)') {
+        throw "Package '$Path' is not signed by the expected Microsoft Corporation subject."
     }
 }
 
@@ -416,8 +417,25 @@ function Invoke-WIDWindowsTerminalProvisioning {
         $downloadError = $null
         for ($attempt = 1; $attempt -le 3; $attempt++) {
             try {
-                Invoke-WebRequest -Uri $downloadUri.AbsoluteUri -Headers @{ 'User-Agent' = $headers['User-Agent'] } -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
+                $downloadResponse = Invoke-WebRequest -Uri $downloadUri.AbsoluteUri -Headers @{ 'User-Agent' = $headers['User-Agent'] } -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
                 if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw 'Download did not create the archive.' }
+
+                # GitHub release assets redirect to their dedicated HTTPS asset host.
+                # Do not silently accept redirects to arbitrary domains.
+                $finalUri = $null
+                if ($null -ne $downloadResponse.BaseResponse) {
+                    if ($downloadResponse.BaseResponse.PSObject.Properties['ResponseUri']) {
+                        $finalUri = [uri]$downloadResponse.BaseResponse.ResponseUri
+                    }
+                    elseif ($downloadResponse.BaseResponse.RequestMessage -and $downloadResponse.BaseResponse.RequestMessage.RequestUri) {
+                        $finalUri = [uri]$downloadResponse.BaseResponse.RequestMessage.RequestUri
+                    }
+                }
+                if ($null -eq $finalUri) { throw 'Unable to verify the final URL after the GitHub asset download redirect.' }
+                if ($finalUri.Scheme -ne 'https' -or $finalUri.Host -notin @('github.com', 'release-assets.githubusercontent.com')) {
+                    throw "The asset download redirected to an untrusted host: '$finalUri'."
+                }
+
                 $downloaded = $true
                 break
             }

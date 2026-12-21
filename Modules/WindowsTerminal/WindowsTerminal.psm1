@@ -318,7 +318,12 @@ function Resolve-WIDTerminalDependencies {
 
         $specific = @($matches | Where-Object { $_.Architecture -eq $TargetArchitecture })
         $neutral = @($matches | Where-Object { $_.Architecture -eq 'neutral' -or -not $_.Architecture })
-        $eligible = if ($specific.Count -gt 0) { $specific } else { $neutral }
+        if ($specific.Count -gt 0) {
+            $eligible = @($specific)
+        }
+        else {
+            $eligible = @($neutral)
+        }
         if ($eligible.Count -eq 0) {
             $found = (@($matches | ForEach-Object { $_.Architecture } | Sort-Object -Unique) -join ', ')
             throw "Dependency '$name' has no package compatible with '$TargetArchitecture' (found: $found)."

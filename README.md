@@ -23,6 +23,7 @@ The following mechanisms have been removed:
 ### Options that remain
 
 - **AppX applications:** removal is enabled by default. Choose a Recommended profile, an interactive keep list, or a reusable custom JSON profile. The workflow inventories the mounted image first, removes only catalogued optional apps excluded from the keep profile, and preserves unknown packages by default.
+- **Windows Terminal:** on Windows 10 images (builds below 22000), the script offers to provision the latest stable Microsoft Windows Terminal into the offline `install.wim` after AppX cleanup. The default answer is Yes; use `-InstallWindowsTerminal no` to opt out. The Preinstallation Kit is checked by asset size and SHA-256, package identity/publisher/signature and manifests, with dependencies selected for the target image architecture. Windows 11 images are left unchanged by this option.
 - **Windows capabilities:** removal is enabled by default and uses an inventory-driven keep-profile workflow. The script inventories installed capabilities from the mounted image, matches known entries against `Data/CapabilityCatalog.json`, and removes known optional capabilities excluded from the selected profile. Unknown and ambiguous capabilities are preserved by default. Choose a Recommended profile, an interactive keep list, or a reusable custom JSON profile.
 - **Low-level Windows packages:** these are independent from Capabilities and use their own inventory/catalog/keep-profile workflow. Only known packages whose DISM state is exactly `Installed` are eligible for removal; unknown, ambiguous, invalid, superseded, staged, pending, and other non-Installed records are preserved. Removal is **disabled by default**. Enable it with `-WindowsPackagesRemove yes` and choose a Recommended, Interactive, or CustomProfile keep list.
 - **AI components:** enabled by default on Windows 11 builds (22000 or later). When enabled, the script removes matching provisioned AppX packages and applies the related AI settings. Use `-AIRemove no` to skip this step.
@@ -87,6 +88,7 @@ You can also use **Code → Download ZIP** on [this repository](https://github.c
 -AppxRemove "yes"                 # Enable provisioned AppX removal [Default: yes]
 -AppxMode "Recommended"           # Recommended, Interactive, or CustomProfile
 -AppxProfilePath "path\profile.json" # JSON keep profile; used with CustomProfile (relative paths use the current directory)
+-InstallWindowsTerminal "yes" # Provision latest stable Windows Terminal on Windows 10 [Default: yes]
 -CapabilitiesRemove "yes"         # Enable Windows capability removal only [Default: yes]
 -CapabilitiesMode "Recommended"   # Recommended, Interactive, or CustomProfile
 -CapabilitiesProfilePath "path\profile.json" # Capability JSON keep profile; used with CustomProfile
@@ -112,6 +114,9 @@ Examples:
 
 # Use the recommended AppX keep profile
 .\isoDebloaterScript.ps1 -AppxMode Recommended
+
+# Skip Windows Terminal provisioning (enabled by default on Windows 10 images)
+.\isoDebloaterScript.ps1 -InstallWindowsTerminal no
 
 # Interactively choose which discovered AppX applications to keep
 .\isoDebloaterScript.ps1 -AppxMode Interactive

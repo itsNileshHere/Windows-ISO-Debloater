@@ -15,6 +15,7 @@ param(
     [ValidateSet("yes", "no")]$AppxRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$AppxMode = "",
     [string]$AppxProfilePath = "",
+    [ValidateSet("yes", "no")][string]$InstallWindowsTerminal = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
     [ValidateSet("Recommended", "Interactive", "CustomProfile")]$CapabilitiesMode = "",
     [string]$CapabilitiesProfilePath = "",
@@ -273,6 +274,11 @@ if ($BuildMode -eq "ISO") {
     Import-Module -Name $script:oscdimgResolverModule -Force -ErrorAction Stop
 }
 Import-Module -Name $script:imageServicingModule -Force -ErrorAction Stop
+$script:windowsTerminalModule = Join-Path -Path $PSScriptRoot -ChildPath 'Modules\WindowsTerminal\WindowsTerminal.psm1'
+if (-not (Test-Path -LiteralPath $script:windowsTerminalModule -PathType Leaf)) {
+    throw "Required module was not found: '$script:windowsTerminalModule'."
+}
+Import-Module -Name $script:windowsTerminalModule -Force -ErrorAction Stop
 
 # Resolve the preferred native DISM executable once, before any DISM calls.
 $script:DismSelection = Resolve-PreferredDismPath
@@ -1068,6 +1074,12 @@ $buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove provisioned AppX applications?" -Description "Choose a keep profile or an interactive selection"
+$DoInstallWindowsTerminal = $false
+if ([int]$buildNumber -lt 22000) {
+    $DoInstallWindowsTerminal = Get-ParameterValue -ParameterValue $InstallWindowsTerminal -DefaultValue $true -Question "Install Windows Terminal?" -Description "Default: Yes. Downloads the latest stable Windows Terminal Preinstallation Kit."
+} else {
+    Write-Log -msg "Windows Terminal provisioning skipped: target image is Windows 11 (build $buildNumber or later)."
+}
 $DoDisableAutoUpdate = Get-ParameterValue -ParameterValue $DisableAutoUpdate -DefaultValue $true -Question "Disable automatic Windows Updates?" -Description "Default: Yes. Sets the Windows Update NoAutoUpdate policy."
 $DoNetherlandsRegion = Get-ParameterValue -ParameterValue $NetherlandsRegion -DefaultValue $true -Question "Set Netherlands as the default OOBE region?" -Description "Default: Yes. Sets the OOBE default location to Netherlands (GeoID 176)."
 $DoCapabilitiesRemove = Get-ParameterValue -ParameterValue $CapabilitiesRemove -DefaultValue $false -Question "Remove optional Windows capabilities?" -Description "Choose a capability keep profile; known optional capabilities not kept are removed."
@@ -2735,6 +2747,34 @@ if ($DoAppxRemove) {
     Invoke-AppxRemovalWorkflow -MountPath $installMountDir 
 } else {
     Write-Log -msg "Skipped AppX removal"
+}
+
+# Provision Terminal after AppX cleanup so it cannot be removed by the keep-profile workflow.
+if ($DoInstallWindowsTerminal) {
+    try {
+        $selectedImageMetadata = @(Get-WIDImageInfo -ImagePath $installWimPath -Index $sourceIndex)
+        if ($selectedImageMetadata.Count -ne 1 -or $null -eq $selectedImageMetadata[0].Architecture) {
+            throw "Unable to determine architecture metadata for selected install.wim index $sourceIndex."
+        }
+        $targetImageArchitecture = [string]$selectedImageMetadata[0].Architecture
+        Write-Log -msg "Selected target image architecture metadata: $targetImageArchitecture"
+        $terminalResult = Invoke-WIDWindowsTerminalProvisioning -MountPath $installMountDir -BuildNumber ([int]$buildNumber) -Architecture $targetImageArchitecture -DismPath $script:NativeDismPath -WorkRoot $script:WorkRoot -RunId $runId -LogPath $logFilePath -UseNativeDism:$DoUseDISM
+        Write-Log -msg "Windows Terminal provisioning result: $($terminalResult.Status), version $($terminalResult.Version), architecture $($terminalResult.Architecture)"
+    }
+    catch {
+        Write-Host "[ERROR] Windows Terminal installation was requested but did not complete: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log -msg "Windows Terminal installation failed; discarding current install.wim mount."
+        try {
+            Dismount-WIDImage -MountPath $installMountDir -DismPath $script:NativeDismPath -Mode Discard -UseNativeDism:$DoUseDISM
+        }
+        catch {
+            Write-Log -msg "Unable to discard install.wim after Windows Terminal failure: $($_.Exception.Message). Preserve the mount directory for manual recovery."
+        }
+        try { Remove-TempFiles }
+        catch { Write-Log -msg "Temporary workspace preserved after Windows Terminal failure: $($_.Exception.Message)" }
+        Pause
+        Exit 1
+    }
 }
 
 # Remove Windows capabilities using their independent inventory/catalog/profile workflow.

@@ -10,6 +10,7 @@ param(
     [string]$outputISO = "",
     [ValidateSet("yes", "no")]$useDISM = "",
     [ValidateSet("yes", "no")]$AppxRemove = "",
+    [ValidateSet("yes", "no")]$InstallWindowsTerminal = "",
     [ValidateSet("yes", "no")]$CapabilitiesRemove = "",
     [ValidateSet("yes", "no")]$OnedriveRemove = "",
     [ValidateSet("yes", "no")]$EDGERemove = "",

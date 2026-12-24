@@ -86,6 +86,12 @@ Write-Host "  4. To whitelist a package, open the script and comment out the cor
 Write-Host "  5. Select the ISO to proceed."
 Start-Sleep -Milliseconds 800
 
+try { & chcp.com 65001 >$null 2>&1 } catch {}
+try {
+    [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {}
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 $PSDefaultParameterValues['*:Encoding'] = 'utf8'
 $scriptDirectory = "$PSScriptRoot"
@@ -331,15 +337,94 @@ function Test-InternetConnection {
 
 # Image Info Function
 function Get-WimDetails {
-    param ( [Parameter(Mandatory = $true)][string]$MountPath )
+    param (
+        [string]$ImagePath,
+        [int]$ImageIndex = 1,
+        [Parameter(Mandatory = $true)][string]$MountPath
+    )
     try {
-        $out = dism /Image:$MountPath /Get-Intl /English | Out-String
-        Write-Log -msg "DISM Output for Get-WimDetails:`n$out"
-        $buildMatch = [regex]::Match($out, "Image Version: \d+\.\d+\.(\d+)\.\d+")
-        $langMatch = [regex]::Match($out, "(?i)Default\s+system\s+UI\s+language\s*:\s*([a-z]{2}-[A-Z]{2})")
+        $buildNumber = $null
+        $langCode = $null
+
+        # Primary: structured UTF-16 WIM metadata via Get-WindowsImage
+        if ($ImagePath -and (Test-Path -Path $ImagePath)) {
+            try {
+                $imgInfo = Get-WindowsImage -ImagePath $ImagePath -Index $ImageIndex -ErrorAction Stop
+                if ($imgInfo) {
+                    if ($imgInfo.Build -and [int]$imgInfo.Build -gt 0) {
+                        $buildNumber = [int]$imgInfo.Build
+                    }
+                    if ($imgInfo.Languages -and $imgInfo.Languages.Count -gt 0) {
+                        $defIdx = if ($null -ne $imgInfo.DefaultLanguageIndex -and $imgInfo.DefaultLanguageIndex -ge 0 -and $imgInfo.DefaultLanguageIndex -lt $imgInfo.Languages.Count) { [int]$imgInfo.DefaultLanguageIndex } else { 0 }
+                        $candidate = [string]$imgInfo.Languages[$defIdx]
+                        if ($candidate -match '^[a-z]{2,3}(-[A-Za-z0-9]{2,4}){0,2}$') {
+                            $langCode = $candidate
+                        }
+                    }
+                    Write-Log -msg "Get-WindowsImage metadata: Build=$buildNumber, Language=$langCode"
+                }
+            }
+            catch {
+                Write-Log -msg "Get-WindowsImage metadata lookup failed, falling back: $_"
+            }
+        }
+
+        # Fallback for build number: mounted ntoskrnl.exe version info
+        if (-not $buildNumber) {
+            $kernelPath = Join-Path -Path $MountPath -ChildPath "Windows\System32\ntoskrnl.exe"
+            if (Test-Path -Path $kernelPath) {
+                $kernelVersion = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo
+                if ($kernelVersion -and $kernelVersion.ProductBuildPart -gt 0) {
+                    $buildNumber = [int]$kernelVersion.ProductBuildPart
+                }
+            }
+        }
+
+        # Fallback for language/build: DISM /Get-Intl /English
+        if (-not $buildNumber -or -not $langCode) {
+            $out = & dism.exe "/Image:$MountPath" /Get-Intl /English 2>&1 | Out-String
+            Write-Log -msg "DISM Output for Get-WimDetails:`n$out"
+            if (-not $buildNumber) {
+                $buildMatch = [regex]::Match($out, "(?i)Image Version\s*:\s*\d+\.\d+\.(\d+)\.\d+")
+                if ($buildMatch.Success) { $buildNumber = [int]$buildMatch.Groups[1].Value }
+            }
+            if (-not $langCode) {
+                $langMatch = [regex]::Match($out, "(?i)Default\s+system\s+UI\s+language\s*:\s*([a-z]{2,3}(?:-[A-Za-z0-9]{2,4}){1,2})")
+                if ($langMatch.Success) { $langCode = $langMatch.Groups[1].Value }
+            }
+        }
+
+        # Final fallback for language: offline SYSTEM hive Default/InstallLanguage LCID
+        if (-not $langCode) {
+            $sysHive = Join-Path -Path $MountPath -ChildPath "Windows\System32\config\SYSTEM"
+            if (Test-Path -Path $sysHive) {
+                $hiveLoaded = $false
+                try {
+                    & reg.exe load HKLM\zINTL_SYSTEM "$sysHive" 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) {
+                        $hiveLoaded = $true
+                        $nlsKey = Get-ItemProperty -Path "Registry::HKLM\zINTL_SYSTEM\ControlSet001\Control\Nls\Language" -ErrorAction SilentlyContinue
+                        $lcidHex = if ($nlsKey.InstallLanguage) { $nlsKey.InstallLanguage } else { $nlsKey.Default }
+                        if ($lcidHex) {
+                            $langCode = [System.Globalization.CultureInfo]::GetCultureInfo([Convert]::ToInt32([string]$lcidHex, 16)).Name
+                            Write-Log -msg "Resolved language from offline SYSTEM hive LCID $lcidHex : $langCode"
+                        }
+                    }
+                }
+                catch { Write-Log -msg "Offline SYSTEM hive language fallback failed: $_" }
+                finally {
+                    if ($hiveLoaded) {
+                        [GC]::Collect()
+                        [GC]::WaitForPendingFinalizers()
+                        & reg.exe unload HKLM\zINTL_SYSTEM 2>&1 | Out-Null
+                    }
+                }
+            }
+        }
+
         [PSCustomObject]@{
-            BuildNumber = if ($buildMatch.Success) { $buildMatch.Groups[1].Value } else { $null }
-            Language = if ($langMatch.Success) { $langMatch.Groups[1].Value } else { $null }
+            BuildNumber = $buildNumber
+            Language = $langCode
         }
     }
     catch {
@@ -352,21 +437,44 @@ function Get-WimDetails {
 function Get-ImageIndex {
     param ( [Parameter(Mandatory = $true)][string]$ImagePath )
     try {
-        $out = & dism.exe /get-wiminfo /wimfile:$ImagePath /english 2>$null
-        Write-Log -msg "DISM Output for Get-ImageIndex:`n$out"
-        if ($LASTEXITCODE -ne 0) { throw "DISM failed to read image file: $ImagePath" }
+        $rawImages = @(Get-WindowsImage -ImagePath $ImagePath -ErrorAction Stop)
+        if ($rawImages.Count -gt 0) {
+            $images = @($rawImages | ForEach-Object {
+                $imgName = if ([string]::IsNullOrWhiteSpace($_.ImageName) -or $_.ImageName -eq "<undefined>") { "Windows Image $($_.ImageIndex)" } else { $_.ImageName }
+                [PSCustomObject]@{
+                    Index = [int]$_.ImageIndex
+                    ImageName = $imgName
+                    ImageDescription = [string]$_.ImageDescription
+                }
+            })
+            Write-Log -msg "Get-WindowsImage retrieved $($images.Count) image(s) from $ImagePath"
+            return $images
+        }
+    }
+    catch {
+        Write-Log -msg "Get-WindowsImage failed, falling back to dism.exe: $_"
+    }
+
+    try {
+        $out = @(& dism.exe /get-wiminfo "/wimfile:$ImagePath" /english 2>$null)
+        Write-Log -msg "DISM Output for Get-ImageIndex:`n$($out -join "`n")"
+        if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0) { throw "DISM failed to read image file: $ImagePath" }
         $images = @()
-        $indexPattern = "Index\s*:\s*(\d+)"
-        $namePattern = "Name\s*:\s*(.+)"
+        $indexPattern = '^\s*Index\s*:\s*(\d+)\s*$'
+        $namePattern = '^\s*Name\s*:\s*(.+)$'
         for ($i = 0; $i -lt $out.Count; $i++) {
             if ($out[$i] -match $indexPattern) {
-                $index = $matches[1]
+                $index = [int]$matches[1]
                 for ($j = $i + 1; $j -lt [Math]::Min($i + 5, $out.Count); $j++) {
                     if ($out[$j] -match $namePattern) {
                         $name = $matches[1].Trim()
+                        if ([string]::IsNullOrWhiteSpace($name) -or $name -eq "<undefined>") {
+                            $name = "Windows Image $index"
+                        }
                         $images += [PSCustomObject]@{
-                            Index = [int]$index
+                            Index = $index
                             ImageName = $name
+                            ImageDescription = ""
                         }
                         break
                     }
@@ -668,7 +776,7 @@ if (-not (Test-Path $installWimPath)) {
             }
 
             # Convert ESD to WIM
-            Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {dism /Export-Image /SourceImageFile:$installEsdPath /SourceIndex:$sourceIndex /DestinationImageFile:$installWimPath /Compress:max /CheckIntegrity}
+            Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {& dism.exe /Export-Image "/SourceImageFile:$installEsdPath" "/SourceIndex:$sourceIndex" "/DestinationImageFile:$installWimPath" /Compress:max /CheckIntegrity}
             # Remove the ESD file after conversion
             Remove-Item $installEsdPath -Force
             # Mount the converted WIM with SourceIndex 1
@@ -739,7 +847,7 @@ if (-not (Test-Path "$installMountDir\Windows")) {
 }
 
 # Resolve Image Info
-$WimDetails = Get-WimDetails -MountPath $installMountDir
+$WimDetails = Get-WimDetails -ImagePath $installWimPath -ImageIndex ([int]$sourceIndex) -MountPath $installMountDir
 if (-not $WimDetails -or -not $WimDetails.BuildNumber -or -not $WimDetails.Language) {
     Write-Host "Error: Could not retrieve WIM information from mounted path" -ForegroundColor Red
     Remove-TempFiles
@@ -747,7 +855,7 @@ if (-not $WimDetails -or -not $WimDetails.BuildNumber -or -not $WimDetails.Langu
     Exit
 }
 $langCode = $WimDetails.Language; Write-Log -msg "Detected Language: $langCode"
-$buildNumber = $WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $buildNumber"
+$buildNumber = [int]$WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $buildNumber"
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
@@ -847,19 +955,19 @@ function Remove-Packages {
         'AppX' = @{
             GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$($item.PackageName)" } }
             LogPrefix = 'AppX package'
         }
         'Capability' = @{
             GetCommand = { Get-WindowsCapability -Path $MountPath }
             FilterProperty = 'Name'
-            RemoveCommand = { param($item) Remove-WindowsCapability -Path $MountPath -Name $item.Name }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsCapability -Path $MountPath -Name $item.Name } { & dism.exe "/image:$MountPath" /Remove-Capability "/CapabilityName:$($item.Name)" } }
             LogPrefix = 'capability'
         }
         'WindowsPackage' = @{
             GetCommand = { Get-WindowsPackage -Path $MountPath }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -NoRestart } { & dism.exe "/image:$MountPath" /Remove-Package "/PackageName:$($item.PackageName)" /NoRestart } }
             LogPrefix = 'Windows package'
         }
     }
@@ -1138,13 +1246,25 @@ if ($buildNumber -ge 22000) {
                 }
             }
             reg unload HKLM\zCBS_SOFTWARE 2>&1 | Write-Log
-            $packages = dism /image:"$installMountDir" /Get-Packages /english 2>$null
-            $packages | Where-Object { $_ -match "Package Identity\s*:\s*(.+)" } | ForEach-Object {
-                $pkgId = $matches[1].Trim()
-                if ($pkgId -match 'AIX|Recall|Copilot|CoreAI') {
-                    Invoke-DismFailsafe {Remove-WindowsPackage -Path $installMountDir -PackageName $pkgId -NoRestart} {dism /image:$installMountDir /Remove-Package /PackageName:$pkgId /NoRestart}
-                    Write-Log -msg "Removed CBS AI package: $pkgId"
-                }
+            $pkgIds = @()
+            try {
+                $pkgIds = @(Get-WindowsPackage -Path $installMountDir -ErrorAction Stop |
+                    Where-Object { $_.PackageName -match 'AIX|Recall|Copilot|CoreAI' } |
+                    Select-Object -ExpandProperty PackageName)
+            }
+            catch {
+                Write-Log -msg "Get-WindowsPackage failed for CBS AI cleanup, falling back to dism.exe: $_"
+                $packages = & dism.exe "/image:$installMountDir" /Get-Packages /english 2>$null
+                $pkgIds = @($packages | ForEach-Object {
+                    if ($_ -match "^\s*Package Identity\s*:\s*(.+)$") {
+                        $id = $matches[1].Trim()
+                        if ($id -match 'AIX|Recall|Copilot|CoreAI') { $id }
+                    }
+                })
+            }
+            foreach ($pkgId in $pkgIds) {
+                Invoke-DismFailsafe { Remove-WindowsPackage -Path $installMountDir -PackageName $pkgId -NoRestart } { & dism.exe "/image:$installMountDir" /Remove-Package "/PackageName:$pkgId" /NoRestart }
+                Write-Log -msg "Removed CBS AI package: $pkgId"
             }
         }
         catch { Write-Log -msg "CBS AI package removal error: $_" }
@@ -1676,7 +1796,14 @@ else {
 # Unmounting and cleaning up the image
 Write-Host ("`n[INFO] Cleaning up image...") -ForegroundColor Cyan
 Write-Log -msg "Cleaning up image"
-Invoke-DismFailsafe {Repair-WindowsImage -Path $installMountDir -StartComponentCleanup -ResetBase} {dism /image:$installMountDir /Cleanup-Image /StartComponentCleanup /ResetBase}
+Invoke-DismFailsafe {
+    $repairCmd = Get-Command Repair-WindowsImage -ErrorAction SilentlyContinue
+    if ($repairCmd -and $repairCmd.Parameters.ContainsKey('StartComponentCleanup')) {
+        Repair-WindowsImage -Path $installMountDir -StartComponentCleanup -ResetBase
+    } else {
+        & dism.exe "/image:$installMountDir" /Cleanup-Image /StartComponentCleanup /ResetBase
+    }
+} {& dism.exe "/image:$installMountDir" /Cleanup-Image /StartComponentCleanup /ResetBase}
 
 Write-Host ("`n[INFO] Unmounting and Exporting image...") -ForegroundColor Cyan
 Write-Log -msg "Unmounting image"

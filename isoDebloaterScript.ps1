@@ -1217,16 +1217,68 @@ if ($buildNumber -ge 22000) {
             "Microsoft.Windows.Ai.Copilot.Provider*",
             "Microsoft.Edge.GameAssist*",
             "Microsoft.Office.ActionsServer*",
-            "Microsoft.WritingAssistant*"
+            "Microsoft.WritingAssistant*",
+            "aimgr*",
+            "MicrosoftWindows.*.Voiess*",
+            "MicrosoftWindows.*.Speion*",
+            "MicrosoftWindows.*.Livtop*",
+            "MicrosoftWindows.*.Filons*",
+            "WindowsWorkload.Data.Analysis*",
+            "WindowsWorkload.Manager.*",
+            "WindowsWorkload.PSOnnxRuntime*",
+            "WindowsWorkload.PSTokenizer*",
+            "WindowsWorkload.QueryBlockList.*",
+            "WindowsWorkload.QueryProcessor*",
+            "WindowsWorkload.SemanticText*",
+            "WindowsWorkload.Data.ContentExtraction*",
+            "WindowsWorkload.ScrRegDetection*",
+            "WindowsWorkload.TextRecognition*",
+            "WindowsWorkload.Data.ImageSearch*",
+            "WindowsWorkload.ImageContentModeration*",
+            "WindowsWorkload.ImageSearch*",
+            "WindowsWorkload.PSTokenizerShared*",
+            "WindowsWorkload.ImageTextSearch*",
+            "WindowsWorkload.SettingsModel*",
+            "WindowsWorkload.Data.PhiSilica*",
+            "WindowsWorkload.EP.Qualcomm*",
+            "WindowsWorkload.ImageDescription*",
+            "WindowsWorkload.ImageLLMAdapter*",
+            "WindowsWorkload.LanguageModel*",
+            "WindowsWorkload.SessionManager*",
+            "WindowsWorkload.TextContentModeration*",
+            "WindowsWorkload.WinMLShared*",
+            "WindowsWorkload.Data.SettingsModel*",
+            "MicrosoftCorporationII.WinML.Qualcomm*",
+            "WindowsWorkload.EP.Intel.OpenVINO*",
+            "WindowsWorkload.OnnxRuntime*",
+            "WindowsWorkload.Data.ImageCreation*",
+            "WindowsWorkload.Data.ImageProcessing*",
+            "WindowsWorkload.Data.ImageTransform*",
+            "WindowsWorkload.Data.Vision*",
+            "WindowsWorkload.FaceAnalysis*",
+            "WindowsWorkload.ImageGenerator*",
+            "WindowsWorkload.ImageObjectExtractor*",
+            "WindowsWorkload.ImageObjectRemover*",
+            "WindowsWorkload.ImageScaler*",
+            "WindowsWorkload.ImageSegmentation*",
+            "WindowsWorkload.Parallax*"
         )
         Write-Host "  - Removing Provisioned AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing Provisioned AI packages"
-        foreach ($pattern in $AIpatterns) {
-            $matchedPackages = Get-ProvisionedAppxPackage -Path $installMountDir |
-            Where-Object { $_.PackageName -like $pattern }
-            foreach ($package in $matchedPackages) {
-                Invoke-DismFailsafe {Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $package.PackageName} {dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($package.PackageName)}
+        try {
+            $allProvisionedAi = @(Get-ProvisionedAppxPackage -Path $installMountDir -ErrorAction Stop)
+            $removedAiSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($pattern in $AIpatterns) {
+                $matchedPackages = @($allProvisionedAi | Where-Object { $_.PackageName -like $pattern })
+                foreach ($package in $matchedPackages) {
+                    if ($removedAiSet.Add($package.PackageName)) {
+                        Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $package.PackageName } { & dism.exe "/image:$installMountDir" /Remove-ProvisionedAppxPackage "/PackageName:$($package.PackageName)" }
+                    }
+                }
             }
+        }
+        catch {
+            Write-Log -msg "Error enumerating provisioned AI packages: $_"
         }
 
         # Removing hidden CBS packages
@@ -1284,75 +1336,213 @@ if ($buildNumber -ge 22000) {
             reg add "HKLM\zSOFTWARE\Policies\WindowsNotepad" /v "DisableAIFeatures" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Disable AI in Paint
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableCocreator" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-            reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableImageCreator" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            # DisableImageCreator=1 crashes mspaint.exe on builds before 26200.8328
+            $imgBuild = $buildNumber
+            $imgUbr = 0
+            $ntVerPath = "Registry::HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion"
+            if (Test-Path -Path $ntVerPath) {
+                $ntVer = Get-ItemProperty -Path $ntVerPath -ErrorAction SilentlyContinue
+                $parsedBuild = 0
+                $parsedUbr = 0
+                if ($ntVer -and $null -ne $ntVer.CurrentBuild -and [int]::TryParse([string]$ntVer.CurrentBuild, [ref]$parsedBuild)) {
+                    $imgBuild = $parsedBuild
+                }
+                if ($ntVer -and $null -ne $ntVer.UBR -and [int]::TryParse([string]$ntVer.UBR, [ref]$parsedUbr)) {
+                    $imgUbr = $parsedUbr
+                }
+            }
+            if (($imgBuild -gt 26200) -or ($imgBuild -eq 26200 -and $imgUbr -ge 8328)) {
+                reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableImageCreator" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            } else {
+                Write-Log -msg "Skipped Paint DisableImageCreator policy on build $imgBuild.$imgUbr to prevent Paint launch crash"
+            }
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableGenerativeFill" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableGenerativeErase" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint" /v "DisableRemoveBackground" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Disable AI in other apps
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppPrivacy" /v "LetAppsAccessSystemAIModels" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppPrivacy" /v "LetAppsAccessGenerativeAI" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\AppPrivacy" /v "LetAppsAccessForegroundText" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
             # Disable AI access
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\generativeAI" /v "Value" /t REG_SZ /d "Deny" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\systemAIModels" /v "Value" /t REG_SZ /d "Deny" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\Capabilities\systemAIModels" /v "RecordUsageData" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\systemAIModels" /v "Value" /t REG_SZ /d "Deny" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\Microsoft.Copilot_8wekyb3d8bbwe" /v "Value" /t REG_SZ /d "Deny" /f 2>&1 | Write-Log
             # Disable AI in Edge
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "HubsSidebarEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "CopilotPageContext" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "CopilotCDPPageContext" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "EdgeHistoryAISearchEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "ComposeInlineEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "GenAILocalFoundationalModelSettings" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "BuiltInAIAPIsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "AIGenThemesEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "DevToolsGenAiSettings" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "ShareBrowsingHistoryWithCopilotSearchAllowed" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "AllowBrowsingWithCopilot" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "CopilotNewTabPageEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "M365LinksAutoOpenCopilotEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Edge" /v "CopilotAddressBarSuggestionsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             # Disable AI in Search
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableClickToDo" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Disable WSAIFabricSvc Service on first logon
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "DisableWSAIFabricSvc" /t REG_SZ /d 'reg add "HKLM\SYSTEM\CurrentControlSet\Services\WSAIFabricSvc" /v "Start" /t REG_DWORD /d "4" /f' 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "StopWSAIFabricSvc" /t REG_SZ /d "net stop WSAIFabricSvc" 2>&1 | Write-Log
             # Hide AI components from Settings
-            reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "SettingsPageVisibility" /t REG_SZ /d "hide:aicomponents" /f 2>&1 | Write-Log
+            $aiSettingsSlugs = @('aicomponents', 'appactions', 'a9', 'agenttools', 'clicktodo', 'personalization-copilot', 'personalization-textinput-copilot-hardwarekey', 'privacy-systemaimodels', 'recall', 'recall-advanced')
+            $explorerPolPath = "Registry::HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+            $existingVis = $null
+            if (Test-Path -Path $explorerPolPath) {
+                $explorerPol = Get-ItemProperty -Path $explorerPolPath -Name "SettingsPageVisibility" -ErrorAction SilentlyContinue
+                if ($explorerPol) { $existingVis = [string]$explorerPol.SettingsPageVisibility }
+            }
+            if ($existingVis -and $existingVis -match '(?i)showonly:') {
+                Write-Log -msg "SettingsPageVisibility uses showonly:; skipping AI hide list"
+            } else {
+                $existingSlugs = @()
+                if ($existingVis) {
+                    $existingSlugs = @(($existingVis -replace '(?i)^\s*hide:\s*', '').Split(';', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { $_.Trim() })
+                }
+                $mergedSlugs = New-Object 'System.Collections.Generic.List[string]'
+                $seenSlugs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($slug in ($existingSlugs + $aiSettingsSlugs)) {
+                    if ($slug -and $seenSlugs.Add($slug)) { $mergedSlugs.Add($slug) }
+                }
+                $newVis = "hide:" + ($mergedSlugs -join ';') + ";"
+                reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "SettingsPageVisibility" /t REG_SZ /d "$newVis" /f 2>&1 | Write-Log
+            }
             # Disable AI from Explorer
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\WindowsCopilot" /v "AllowCopilotRuntime" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "ShowCopilotButton" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "TaskbarCompanion" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\AuxilliaryPins" /v "CopilotPWAPin" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\AuxilliaryPins" /v "RecallPin" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\SettingSync\WindowsSettingHandlers" /v "A9HomeContentEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            # Disable Input Insights, Voice Activation, and Click to Do
+            reg add "HKLM\zNTUSER\Software\Microsoft\input\Settings" /v "InsightsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Speech_OneCore\Settings\VoiceActivation\UserPreferenceForAllApps" /v "AgentActivationEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\CPSS\Store\InkingAndTypingPersonalization" /v "Value" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\ClickToDo" /v "DisableClickToDo" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            # Disable Copilot hardware key binding
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\BrandedKey" /v "BrandedKeyChoiceType" /t REG_SZ /d "Search" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\BrandedKey" /v "AppAumid" /t REG_SZ /d " " /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\CopilotKey" /v "SetCopilotHardwareKey" /t REG_SZ /d " " /f 2>&1 | Write-Log
             # Prevent Copilot PWA from auto-reinstalling
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoInstalledPWAs" /v "CopilotPWAPreinstallCompleted" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Block Copilot background access
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications\Microsoft.Copilot_8wekyb3d8bbwe" /v "Disabled" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications\Microsoft.Copilot_8wekyb3d8bbwe" /v "DisabledByUser" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications\Microsoft.Copilot_8wekyb3d8bbwe" /v "SleepDisabled" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Remove Ask Copilot from right-click context menu
             reg add "HKLM\zNTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /t REG_SZ /d "Ask Copilot" /f 2>&1 | Write-Log
-            # Prevent Copilot from auto-opening on large screens
+            # Prevent Copilot from auto-opening on large screens and pin screen
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "AutoOpenCopilotLargeScreens" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\CloudContent" /v "DisableCopilotPinScreen" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Prevent Copilot Appx from reinstalling via store policy
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Appx\RemoveDefaultMicrosoftStorePackages" /v "Enabled" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Appx\RemoveDefaultMicrosoftStorePackages\Microsoft.Copilot_8wekyb3d8bbwe" /v "RemovePackage" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Disable Copilot in Microsoft Office apps
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common\ai\training\general" /v "disabletraining" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common" /v "copilotdevicecodetabpreinstall" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common" /v "copilotdevicefileuploadenabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common" /v "copilotdevicereadenabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common" /v "copilotdevicesearchenabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\office\16.0\common" /v "copilotdevicewriteenabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\Word\Options" /v "EnableCopilot" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\Excel\Options" /v "EnableCopilot" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\OneNote\Options\Copilot" /v "CopilotEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\OneNote\Options\Copilot" /v "CopilotNotebooksEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\OneNote\Options\Copilot" /v "CopilotSkittleEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Office\16.0\PowerPoint\Options" /v "Enable Copilot in Settings" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\office\16.0\common\privacy" /v "controllerconnectedservicesenabled" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\office\16.0\common\privacy" /v "usercontentdisabled" /t REG_DWORD /d "2" /f 2>&1 | Write-Log
             # Disable Copilot and Recall system-wide
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableAIDataAnalysis" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "AllowRecallEnablement" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "AllowRecallExport" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "TurnOffSavingSnapshots" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableSettingsAgent" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableAgentConnectors" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableAgentWorkspaces" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsAI" /v "DisableRemoteAgentConnectors" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zSOFTWARE\Microsoft\Windows\Shell\Copilot\BingChat" /v "IsUserEligible" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\Shell\Copilot" /v "IsCopilotAvailable" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\Shell\Copilot" /v "CopilotDisabledReason" /t REG_SZ /d "FeatureIsDisabled" /f 2>&1 | Write-Log
             # Disable Copilot and Recall for New Users
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableAIDataAnalysis" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "AllowRecallEnablement" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "AllowRecallExport" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "TurnOffSavingSnapshots" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableSettingsAgent" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableClickToDo" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableAgentConnectors" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableAgentWorkspaces" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\WindowsAI" /v "DisableRemoteAgentConnectors" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "ShowCopilotButton" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /t REG_SZ /d "Ask Copilot" /f 2>&1 | Write-Log
+            reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot\BingChat" /v "IsUserEligible" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "IsCopilotAvailable" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\Copilot" /v "CopilotDisabledReason" /t REG_SZ /d "FeatureIsDisabled" /f 2>&1 | Write-Log
-            # Remove AI Tasks
-            reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\WindowsAI" /f 2>&1 | Write-Log
-            Set-OwnAndRemove -Path "$installMountDir\Windows\System32\Tasks\Microsoft\Windows\WindowsAI" | Out-Null
+            # Remove AI scheduled tasks
+            $aiTaskTreeRelPaths = @(
+                "Microsoft\Windows\WindowsAI",
+                "Microsoft\Office\Office Actions Server"
+            )
+            $taskCacheTasksRel = "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks"
+            $taskCacheTreeRel = "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree"
+            $ownRegKeys = @($taskCacheTasksRel) + @($aiTaskTreeRelPaths | ForEach-Object { "$taskCacheTreeRel\$_" })
+            Set-Ownership -Registry $ownRegKeys | Out-Null
+
+            $taskIdsToDelete = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $subTreeRelKeys = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($relPath in $aiTaskTreeRelPaths) {
+                $psTreePath = "Registry::HKLM\$taskCacheTreeRel\$relPath"
+                if (Test-Path -Path $psTreePath) {
+                    $rootItem = Get-Item -Path $psTreePath -ErrorAction SilentlyContinue
+                    $childItems = @(Get-ChildItem -Path $psTreePath -Recurse -ErrorAction SilentlyContinue | Where-Object { $_ })
+                    $treeKeys = @()
+                    if ($rootItem) { $treeKeys += $rootItem }
+                    $treeKeys += $childItems
+                    foreach ($tk in $treeKeys) {
+                        if (-not $tk) { continue }
+                        $relKey = $tk.Name -replace '^HKEY_LOCAL_MACHINE\\', ''
+                        if ($relKey -and -not $subTreeRelKeys.Contains($relKey)) {
+                            $subTreeRelKeys.Add($relKey)
+                        }
+                        $tid = $tk.GetValue("Id")
+                        if ($tid -and ([string]$tid -match '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$')) {
+                            [void]$taskIdsToDelete.Add([string]$tid)
+                        }
+                    }
+                }
+            }
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+
+            $deleteOwnKeys = @($subTreeRelKeys) + @($taskIdsToDelete | ForEach-Object { "$taskCacheTasksRel\$_" })
+            if ($deleteOwnKeys.Count -gt 0) {
+                Set-Ownership -Registry $deleteOwnKeys | Out-Null
+            }
+
+            foreach ($tid in $taskIdsToDelete) {
+                $taskKeyPath = "HKLM\$taskCacheTasksRel\$tid"
+                if (Test-Path -Path "Registry::$taskKeyPath") {
+                    reg delete "$taskKeyPath" /f 2>&1 | Write-Log
+                }
+            }
+            foreach ($relPath in $aiTaskTreeRelPaths) {
+                $regTreeKey = "HKLM\$taskCacheTreeRel\$relPath"
+                if (Test-Path -Path "Registry::$regTreeKey") {
+                    reg delete "$regTreeKey" /f 2>&1 | Write-Log
+                }
+                $taskFilePath = Join-Path -Path $installMountDir -ChildPath "Windows\System32\Tasks\$relPath"
+                if (Test-Path -Path $taskFilePath) {
+                    Set-OwnAndRemove -Path $taskFilePath | Out-Null
+                }
+            }
             # Disable Recall on first logon
             reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v "DisableRecall" /t REG_SZ /d "dism.exe /online /disable-feature /FeatureName:recall" /f 2>&1 | Write-Log
         }
@@ -1360,7 +1550,9 @@ if ($buildNumber -ge 22000) {
             Write-Log -msg "Error modifying registry: $_"
         }
         finally {
-            # Always unload registry hives regardless of errors
+            # Release any PowerShell registry provider handles before unloading hives
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
             reg unload HKLM\zSOFTWARE 2>&1 | Write-Log
             reg unload HKLM\zSYSTEM 2>&1 | Write-Log
             reg unload HKLM\zNTUSER 2>&1 | Write-Log

@@ -1603,6 +1603,8 @@ reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryM
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "PreInstalledAppsEverEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "SoftLandingEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "SystemPaneSuggestionsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "FeatureManagementEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "SubscribedContent-353698Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\Subscriptions" /f 2>&1 | Write-Log
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SuggestedApps" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
@@ -1648,6 +1650,19 @@ reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\CloudContent" /v "DisableClou
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "Start_IrisRecommendations" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 # Disable News and Interest
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Feeds" /v "EnableFeeds" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+if ($buildNumber -gt 0 -and $buildNumber -lt 22000) {
+    # Disable Windows 10 Search Highlights without forcing TraySearchBoxVisible
+    reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Feeds\DSB" /v "ShowDynamicContent" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+    reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\SearchSettings" /v "IsDynamicSearchBoxEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+}
+elseif ($buildNumber -ge 22000 -and $DoEDGERemove) {
+    # Policy CSP AllowNewsAndInterests applies to Windows 11 21H2+ only; enforce when WebExperience is removed
+    reg add "HKLM\zSOFTWARE\Policies\Microsoft\Dsh" /v "AllowNewsAndInterests" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+}
+# Silence suggested, startup app, and account health toast notifications
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.StartupApp" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.AccountHealth" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 # Remove Spotlight icon from Desktop
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" /v "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 # Disable Cortana
@@ -1668,6 +1683,14 @@ Write-Log -msg "Disabling Bitlocker Encryption"
 reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
+# Disable ACPI WPBT execution and Reserved Storage
+Write-Host -NoNewline ("  Disabling WPBT & Reserved Storage".PadRight($statusColumn))
+Write-Log -msg "Disabling WPBT execution and Reserved Storage"
+reg add "HKLM\zSYSTEM\ControlSet001\Control\Session Manager" /v "DisableWpbtExecution" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+# Set-WindowsReservedStorageState and dism /Set-ReservedStorageState are online-only; offline uses ReserveManager
+reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager" /v "ShippedWithReserves" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+Write-Host "[DONE]" -ForegroundColor Green
+
 # Disable OneDrive Stuffs
 Write-Host -NoNewline ("  Removing OneDrive Junks".PadRight($statusColumn))
 Write-Log -msg "Removing OneDrive Junks"
@@ -1675,6 +1698,7 @@ reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Run" /v "OneD
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableLibrariesDefaultSaveToOneDrive" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableFileSyncNGSC" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\OneDrive" /v "KFMBlockOptIn" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Microsoft.SkyDrive.Desktop" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
 # Disable GameDVR
@@ -1730,6 +1754,7 @@ reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestra
 # Prevents Chat Auto Installation
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications" /v "ConfigureChatAutoInstall" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
+reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "TaskbarMn" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 Write-Host "[DONE]" -ForegroundColor Green
 
 # Disable Scheduled Tasks
@@ -1802,50 +1827,118 @@ if ($DoTPMBypass) {
     $apprdllPath = Join-Path -Path $destinationPath -ChildPath "sources\appraiserres.dll"
     Set-OwnAndRemove -Path "$apprdllPath" | Out-Null
     New-Item -Path $apprdllPath -ItemType File -Force 2>&1 | Write-Log
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-        $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
-        New-Item -ItemType Directory -Path $bootMountDir 2>&1 | Write-Log
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
-
-        reg load HKLM\xDEFAULT "$bootMountDir\Windows\System32\config\default" 2>&1 | Write-Log
-        reg load HKLM\xNTUSER "$bootMountDir\Users\Default\ntuser.dat" 2>&1 | Write-Log
-        reg load HKLM\xSYSTEM "$bootMountDir\Windows\System32\config\SYSTEM" 2>&1 | Write-Log
-        reg load HKLM\xSOFTWARE "$bootMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
-
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        reg add "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-        reg add "HKLM\xNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-
-        reg unload HKLM\xDEFAULT 2>&1 | Write-Log
-        reg unload HKLM\xNTUSER 2>&1 | Write-Log
-        reg unload HKLM\xSYSTEM 2>&1 | Write-Log
-        reg unload HKLM\xSOFTWARE 2>&1 | Write-Log
-
-        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
-        Write-Host ("[OK] TPM Bypass Successful") -ForegroundColor Green
-        Write-Log -msg "Successfully modified boot.wim for TPM Bypass"
-    }
-    catch {
-        Write-Log -msg "Failed to mount boot.wim: $_"
-    }
-    finally {
-        $ProgressPreference = 'Continue'
-        Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
-    }
 }
 else {
     Write-Log -msg "TPM Bypass cancelled"
+}
+
+# Modify boot.wim Index 2 once for TPM Bypass and/or 24H2+ classic Setup
+$bootWimPath = Join-Path $destinationPath "sources\boot.wim"
+$hasBootIndex2 = (Test-Path -Path $bootWimPath -PathType Leaf) -and [bool](@(Get-ImageIndex -ImagePath $bootWimPath) | Where-Object { $_ -and $_.Index -eq 2 })
+$bootBuild = 0
+if ($hasBootIndex2) {
+    if ($useDISM -ine "yes") {
+        try { $bootBuild = [int](Get-WindowsImage -ImagePath $bootWimPath -Index 2 -ErrorAction Stop).Build }
+        catch { Write-Log -msg "Get-WindowsImage boot.wim build lookup failed: $_" }
+    }
+    if ($bootBuild -le 0) {
+        $bootInfo = & dism.exe /get-wiminfo "/wimfile:$bootWimPath" /index:2 /english 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -and $bootInfo -match '(?m)^\s*Version\s*:\s*\d+\.\d+\.(\d+)(?:\.\d+)?\s*$') {
+            $bootBuild = [int]$matches[1]
+        }
+    }
+    Write-Log -msg "boot.wim index 2 detected build: $bootBuild"
+}
+
+$needClassicSetup = $hasBootIndex2 -and ($bootBuild -ge 26040)
+if ($hasBootIndex2 -and ($DoTPMBypass -or $needClassicSetup)) {
+    $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
+    $bootSysHive = Join-Path $bootMountDir "Windows\System32\config\SYSTEM"
+    $bootMounted = $false
+    $bootCommitted = $false
+    $loadedBootHives = New-Object System.Collections.Generic.List[string]
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        if ($needClassicSetup -and -not $DoTPMBypass) {
+            Write-Host ("`n[INFO] Configuring classic Setup for 24H2+ WinPE...") -ForegroundColor Cyan
+        }
+        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
+        Invoke-DismFailsafe { Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -ErrorAction Stop } { & dism.exe /mount-image "/imagefile:$bootWimPath" /index:2 "/mountdir:$bootMountDir" }
+        if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) { throw "Failed to mount boot.wim index 2" }
+        $bootMounted = $true
+
+        $hiveMap = @(
+            @{ Name = 'HKLM\xSYSTEM'; Path = $bootSysHive }
+        )
+        if ($DoTPMBypass) {
+            $hiveMap += @(
+                @{ Name = 'HKLM\xDEFAULT'; Path = (Join-Path $bootMountDir "Windows\System32\config\default") },
+                @{ Name = 'HKLM\xNTUSER'; Path = (Join-Path $bootMountDir "Users\Default\ntuser.dat") },
+                @{ Name = 'HKLM\xSOFTWARE'; Path = (Join-Path $bootMountDir "Windows\System32\config\SOFTWARE") }
+            )
+        }
+        foreach ($hive in $hiveMap) {
+            & reg.exe load $hive.Name $hive.Path 2>&1 | Write-Log
+            if ($LASTEXITCODE -ne 0) { throw "Failed to load $($hive.Name) (exit $LASTEXITCODE)" }
+            $null = $loadedBootHives.Add($hive.Name)
+        }
+
+        if ($DoTPMBypass) {
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\xSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
+            reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
+            reg add "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+            reg add "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
+            reg add "HKLM\xNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
+        }
+
+        if ($needClassicSetup -and (Test-Path -Path (Join-Path $bootMountDir "sources\setup.exe") -PathType Leaf)) {
+            reg add "HKLM\xSYSTEM\Setup" /v "CmdLine" /t REG_SZ /d "X:\sources\setup.exe" /f 2>&1 | Write-Log
+            Write-Log -msg "Configured classic Setup (CmdLine=X:\sources\setup.exe) for boot.wim build $bootBuild"
+        }
+
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        while ($loadedBootHives.Count -gt 0) {
+            $hiveName = $loadedBootHives[$loadedBootHives.Count - 1]
+            & reg.exe unload $hiveName 2>&1 | Write-Log
+            if ($LASTEXITCODE -ne 0) { throw "Failed to unload $hiveName (exit $LASTEXITCODE)" }
+            $loadedBootHives.RemoveAt($loadedBootHives.Count - 1)
+        }
+
+        Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Save -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /commit }
+        if (Test-Path -Path $bootSysHive -PathType Leaf) { throw "boot.wim commit did not dismount $bootMountDir" }
+        $bootCommitted = $true
+        $bootStatus = if ($DoTPMBypass) { "TPM Bypass Successful" } else { "Classic Setup configured" }
+        Write-Host ("[OK] $bootStatus") -ForegroundColor Green
+        Write-Log -msg "Successfully modified boot.wim ($bootStatus)"
+    }
+    catch {
+        Write-Log -msg "Failed to modify boot.wim: $_"
+    }
+    finally {
+        if ($loadedBootHives.Count -gt 0) {
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            while ($loadedBootHives.Count -gt 0) {
+                & reg.exe unload $loadedBootHives[$loadedBootHives.Count - 1] 2>&1 | Write-Log
+                $loadedBootHives.RemoveAt($loadedBootHives.Count - 1)
+            }
+        }
+        if ($bootMounted -and -not $bootCommitted) {
+            Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Discard -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /discard }
+        }
+        $ProgressPreference = 'Continue'
+        if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) {
+            Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+        }
+    }
 }
 
 # Bring back user folders

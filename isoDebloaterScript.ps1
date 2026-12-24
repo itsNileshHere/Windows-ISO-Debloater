@@ -183,13 +183,34 @@ function Get-ParameterValue {
 
 # Cleanup Function
 function Remove-TempFiles {
-    Remove-Item -Path $destinationPath -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path $installMountDir -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$env:SystemDrive\WIDTemp" -Recurse -Force 2>&1 | Write-Log
+    $widTempRoot = "$env:SystemDrive\WIDTemp"
+    $widMountRoot = Join-Path $widTempRoot "mountdir"
+    $mountedDirs = @(
+        try { Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path -like "$widMountRoot\*" } | ForEach-Object { $_.Path.TrimEnd('\') } }
+        catch { Write-Log -msg "Get-WindowsImage -Mounted failed during cleanup: $_" }
+        @($installMountDir, (Join-Path $widMountRoot "bootWIM")) | Where-Object { $_ -and (Test-Path (Join-Path $_ "Windows")) } | ForEach-Object { $_.TrimEnd('\') }
+    ) | Where-Object { $_ } | Sort-Object -Unique
+
+    $stillMounted = $false
+    foreach ($mntDir in $mountedDirs) {
+        Write-Log -msg "Discarding mounted image before cleanup: $mntDir"
+        Invoke-DismFailsafe { Dismount-WindowsImage -Path $mntDir -Discard -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$mntDir" /discard }
+        if (Test-Path (Join-Path $mntDir "Windows")) { $stillMounted = $true }
+    }
+    if ($stillMounted) {
+        Write-Log -msg "Warning: image still mounted; skipping temp directory deletion"
+        Invoke-DismFailsafe { Clear-WindowsCorruptMountPoint } { & dism.exe /Cleanup-Mountpoints }
+    }
+    elseif (Test-Path $widTempRoot) {
+        Remove-Item -Path $widTempRoot -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+    }
+
     Stop-Transcript 2>&1 | Write-Log
-    $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
-    Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
-    Remove-Item $transcript  -Force 2>&1 | Write-Log
+    if ($transcript -and (Test-Path $transcript)) {
+        $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
+        Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
+        Remove-Item $transcript -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+    }
 }
 
 # Set Ownership Permissions
@@ -776,11 +797,20 @@ if (-not (Test-Path $installWimPath)) {
             }
 
             # Convert ESD to WIM
-            Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity} {& dism.exe /Export-Image "/SourceImageFile:$installEsdPath" "/SourceIndex:$sourceIndex" "/DestinationImageFile:$installWimPath" /Compress:max /CheckIntegrity}
-            # Remove the ESD file after conversion
+            $script:esdExportExit = 0
+            Invoke-DismFailsafe {
+                Export-WindowsImage -SourceImagePath $installEsdPath -SourceIndex $sourceIndex -DestinationImagePath $installWimPath -CompressionType Maximum -CheckIntegrity -ErrorAction Stop
+            } {
+                & dism.exe /Export-Image "/SourceImageFile:$installEsdPath" "/SourceIndex:$sourceIndex" "/DestinationImageFile:$installWimPath" /Compress:max /CheckIntegrity
+                $script:esdExportExit = $LASTEXITCODE
+            }
+            if ($script:esdExportExit -ne 0 -or -not (Test-Path -Path $installWimPath -PathType Leaf) -or -not (Get-ImageIndex -ImagePath $installWimPath)) {
+                throw "ESD to WIM export failed (exit $script:esdExportExit); preserving $installEsdPath"
+            }
+            # Remove the ESD file only after conversion is verified
             Remove-Item $installEsdPath -Force
             # Mount the converted WIM with SourceIndex 1
-            Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index 1 -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:1 /mountdir:$installMountDir}
+            Invoke-DismFailsafe { Mount-WindowsImage -ImagePath $installWimPath -Index 1 -Path $installMountDir -ErrorAction Stop } { & dism.exe /mount-image "/imagefile:$installWimPath" /index:1 "/mountdir:$installMountDir" }
             $sourceIndex = 1  # After conversion, the new WIM will have only one image
         }
         catch {
@@ -1172,15 +1202,17 @@ if ($DoEDGERemove) {
     # Remove EDGE files
     Write-Host "  - Cleaning up shortcuts..." -ForegroundColor DarkGray
     Write-Log -msg "Removing EDGE related files"
-    Remove-Item -Path "$installMountDir\Program Files\Microsoft\Edge" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files\Microsoft\EdgeCore" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files\Microsoft\EdgeUpdate" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files\Microsoft\EdgeWebView" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files (x86)\Microsoft\Edge" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files (x86)\Microsoft\EdgeCore" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files (x86)\Microsoft\EdgeUpdate" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\Program Files (x86)\Microsoft\EdgeWebView" -Recurse -Force 2>&1 | Write-Log
-    Remove-Item -Path "$installMountDir\ProgramData\Microsoft\EdgeUpdate" -Recurse -Force 2>&1 | Write-Log
+    @(
+        "$installMountDir\Program Files\Microsoft\Edge",
+        "$installMountDir\Program Files\Microsoft\EdgeCore",
+        "$installMountDir\Program Files\Microsoft\EdgeUpdate",
+        "$installMountDir\Program Files\Microsoft\EdgeWebView",
+        "$installMountDir\Program Files (x86)\Microsoft\Edge",
+        "$installMountDir\Program Files (x86)\Microsoft\EdgeCore",
+        "$installMountDir\Program Files (x86)\Microsoft\EdgeUpdate",
+        "$installMountDir\Program Files (x86)\Microsoft\EdgeWebView",
+        "$installMountDir\ProgramData\Microsoft\EdgeUpdate"
+    ) | ForEach-Object { Set-OwnAndRemove -Path $_ | Out-Null }
     Get-ChildItem "$installMountDir\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.MicrosoftEdge.Stable*" -Directory | ForEach-Object { Set-OwnAndRemove -Path $_.FullName } 2>&1 | Write-Log
     Get-ChildItem "$installMountDir\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.MicrosoftEdgeDevToolsClient*" -Directory | ForEach-Object { Set-OwnAndRemove -Path $_.FullName } 2>&1 | Write-Log
     # Get-ChildItem "$installMountDir\Windows\WinSxS\*microsoft-edge-webview*" -Directory | ForEach-Object { Set-OwnAndRemove -Path $_.FullName } 2>&1 | Write-Log
@@ -2009,8 +2041,7 @@ if ($DoDriverIntegrate) {
         }
         catch {
             Write-Host "Failed to download drivers" -ForegroundColor Red
-            Write-Log -msg "Driver download failed: $_"
-            return
+            throw "Driver download failed: $_"
         }
         finally {
             $ProgressPreference = 'Continue'
@@ -2019,8 +2050,7 @@ if ($DoDriverIntegrate) {
         # Verify download
         if (-not (Test-Path $driverZipPath)) {
             Write-Host "Driver download failed - file not found" -ForegroundColor Red
-            Write-Log -msg "Driver zip file not found at: $driverZipPath"
-            return
+            throw "Driver zip file not found at: $driverZipPath"
         }
         Write-Log -msg "Drivers downloaded to $driverZipPath"
 
@@ -2031,8 +2061,7 @@ if ($DoDriverIntegrate) {
         }
         catch {
             Write-Host "Failed to extract drivers" -ForegroundColor Red
-            Write-Log -msg "Driver extraction failed: $_"
-            return
+            throw "Driver extraction failed: $_"
         }
         Write-Log -msg "Drivers extracted to $driverExtractPath"
 
@@ -2040,26 +2069,42 @@ if ($DoDriverIntegrate) {
         $driverSourcePath = Join-Path $driverExtractPath "Windows-ISO-Debloater-main\Drivers"
         if (-not (Test-Path $driverSourcePath)) {
             Write-Host "Driver folder not found in extracted files" -ForegroundColor Red
-            Write-Log -msg "Driver folder not found at: $driverSourcePath"
-            return
+            throw "Driver folder not found at: $driverSourcePath"
         }
         Write-Log -msg "Driver source path verified: $driverSourcePath"
 
         # Add drivers to install.wim
         Write-Host "  - Adding drivers to install.wim..." -ForegroundColor DarkGray
-        Invoke-DismFailsafe {Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$installMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
+        Invoke-DismFailsafe { Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned -ErrorAction Stop } { & dism.exe "/image:$installMountDir" /Add-Driver "/driver:$driverSourcePath" /recurse /ForceUnsigned }
         Write-Log -msg "Drivers added to install.wim"
 
         # Add drivers to boot.wim
         Write-Host "  - Adding drivers to boot.wim..." -ForegroundColor DarkGray
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
         $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
-        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
-
-        # Mount boot.wim, Add drivers, and unmount
-        Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir} {dism /mount-image /imagefile:$bootWimPath /index:2 /mountdir:$bootMountDir}
-        Invoke-DismFailsafe {Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned} {dism /image:$bootMountDir /Add-Driver /driver:$driverSourcePath /recurse /ForceUnsigned}
-        Invoke-DismFailsafe {Dismount-WindowsImage -Path $bootMountDir -Save} {dism /unmount-image /mountdir:$bootMountDir /commit}
+        $bootSysHive = Join-Path $bootMountDir "Windows\System32\config\SYSTEM"
+        $hasBootIndex2 = (Test-Path -Path $bootWimPath -PathType Leaf) -and [bool](@(Get-ImageIndex -ImagePath $bootWimPath) | Where-Object { $_ -and $_.Index -eq 2 })
+        if (-not $hasBootIndex2) { throw "boot.wim index 2 not found at $bootWimPath" }
+        $bootDriverMounted = $false
+        $bootDriverCommitted = $false
+        try {
+            New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
+            Invoke-DismFailsafe { Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -ErrorAction Stop } { & dism.exe /mount-image "/imagefile:$bootWimPath" /index:2 "/mountdir:$bootMountDir" }
+            if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) { throw "Failed to mount boot.wim index 2 for drivers" }
+            $bootDriverMounted = $true
+            Invoke-DismFailsafe { Add-WindowsDriver -Path $bootMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned -ErrorAction Stop } { & dism.exe "/image:$bootMountDir" /Add-Driver "/driver:$driverSourcePath" /recurse /ForceUnsigned }
+            Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Save -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /commit }
+            if (Test-Path -Path $bootSysHive -PathType Leaf) { throw "boot.wim driver commit did not dismount $bootMountDir" }
+            $bootDriverCommitted = $true
+        }
+        finally {
+            if ($bootDriverMounted -and -not $bootDriverCommitted) {
+                Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Discard -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /discard }
+            }
+            if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) {
+                Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+            }
+        }
 
         Write-Log -msg "Drivers added to boot.wim"
 

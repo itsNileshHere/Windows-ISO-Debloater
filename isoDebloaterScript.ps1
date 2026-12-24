@@ -381,6 +381,159 @@ function Get-ImageIndex {
     }
 }
 
+# Ensure WIM XML metadata required by Windows Setup is populated
+function Ensure-WimImageMetadata {
+    param (
+        [Parameter(Mandatory = $true)][string]$WimPath,
+        [int]$ImageIndex = 1,
+        [string]$FallbackName = "Windows"
+    )
+    if (-not ('WimMetadataHelper' -as [type])) {
+        Add-Type -ReferencedAssemblies 'System.Xml' -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Xml;
+
+public static class WimMetadataHelper {
+    private const uint WIM_GENERIC_READ = 0x80000000;
+    private const uint WIM_GENERIC_WRITE = 0x40000000;
+    private const uint WIM_OPEN_EXISTING = 3;
+
+    [DllImport("wimgapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr WIMCreateFile(string wimPath, uint desiredAccess, uint creationDisposition, uint flagsAndAttributes, uint compressionType, out uint creationResult);
+
+    [DllImport("wimgapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WIMSetTemporaryPath(IntPtr hWim, string tempPath);
+
+    [DllImport("wimgapi.dll", SetLastError = true)]
+    private static extern IntPtr WIMLoadImage(IntPtr hWim, uint imageIndex);
+
+    [DllImport("wimgapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WIMGetImageInformation(IntPtr hImage, out IntPtr pvImageInfo, out uint cbImageInfo);
+
+    [DllImport("wimgapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WIMSetImageInformation(IntPtr hImage, byte[] pvImageInfo, uint cbImageInfo);
+
+    [DllImport("wimgapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WIMCloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private static bool IsBlankOrUndefined(string val) {
+        return string.IsNullOrWhiteSpace(val) || val.Trim().Equals("<undefined>", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool EnsureElement(XmlDocument doc, XmlElement root, string tagName, string value) {
+        XmlElement elem = root[tagName];
+        if (elem == null) {
+            elem = doc.CreateElement(tagName);
+            elem.InnerText = value;
+            root.AppendChild(elem);
+            return true;
+        }
+        if (IsBlankOrUndefined(elem.InnerText)) {
+            elem.InnerText = value;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool EnsureRequiredFields(string wimPath, uint imageIndex, string fallbackName, string tempDir, out string summary) {
+        summary = "";
+        IntPtr hWim = IntPtr.Zero;
+        IntPtr hImage = IntPtr.Zero;
+        IntPtr pInfo = IntPtr.Zero;
+        try {
+            uint created;
+            hWim = WIMCreateFile(wimPath, WIM_GENERIC_READ | WIM_GENERIC_WRITE, WIM_OPEN_EXISTING, 0, 0, out created);
+            if (hWim == IntPtr.Zero) {
+                throw new InvalidOperationException("WIMCreateFile failed. Win32 error: " + Marshal.GetLastWin32Error());
+            }
+            if (!WIMSetTemporaryPath(hWim, tempDir)) {
+                throw new InvalidOperationException("WIMSetTemporaryPath failed. Win32 error: " + Marshal.GetLastWin32Error());
+            }
+            hImage = WIMLoadImage(hWim, imageIndex);
+            if (hImage == IntPtr.Zero) {
+                throw new InvalidOperationException("WIMLoadImage failed. Win32 error: " + Marshal.GetLastWin32Error());
+            }
+            uint cbInfo;
+            if (!WIMGetImageInformation(hImage, out pInfo, out cbInfo) || pInfo == IntPtr.Zero || cbInfo == 0) {
+                throw new InvalidOperationException("WIMGetImageInformation failed. Win32 error: " + Marshal.GetLastWin32Error());
+            }
+            byte[] raw = new byte[cbInfo];
+            Marshal.Copy(pInfo, raw, 0, (int)cbInfo);
+            bool hasBom = raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE;
+            string xmlText = Encoding.Unicode.GetString(raw).TrimStart('\uFEFF').TrimEnd('\0');
+
+            XmlDocument doc = new XmlDocument();
+            doc.PreserveWhitespace = true;
+            doc.LoadXml(xmlText);
+            XmlElement root = doc.DocumentElement;
+            if (root == null) throw new InvalidOperationException("WIM image XML has no root element.");
+
+            string name = (root["NAME"] != null && !IsBlankOrUndefined(root["NAME"].InnerText)) ? root["NAME"].InnerText.Trim() : fallbackName;
+            string desc = (root["DESCRIPTION"] != null && !IsBlankOrUndefined(root["DESCRIPTION"].InnerText)) ? root["DESCRIPTION"].InnerText.Trim() : name;
+            string editionId = null;
+            XmlNode editionNode = root.SelectSingleNode("WINDOWS/EDITIONID");
+            if (editionNode != null && !IsBlankOrUndefined(editionNode.InnerText)) {
+                editionId = editionNode.InnerText.Trim();
+            }
+
+            bool changed = false;
+            changed |= EnsureElement(doc, root, "NAME", name);
+            changed |= EnsureElement(doc, root, "DESCRIPTION", desc);
+            changed |= EnsureElement(doc, root, "DISPLAYNAME", name);
+            changed |= EnsureElement(doc, root, "DISPLAYDESCRIPTION", desc);
+            if (!string.IsNullOrEmpty(editionId)) {
+                changed |= EnsureElement(doc, root, "FLAGS", editionId);
+            }
+
+            if (!changed) {
+                summary = "WIM metadata already complete";
+                return false;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            XmlWriterSettings settings = new XmlWriterSettings { OmitXmlDeclaration = true, Indent = false };
+            using (XmlWriter writer = XmlWriter.Create(sb, settings)) {
+                doc.Save(writer);
+            }
+            string updated = (hasBom ? "\uFEFF" : "") + sb.ToString() + "\0";
+            byte[] outBytes = Encoding.Unicode.GetBytes(updated);
+            if (!WIMSetImageInformation(hImage, outBytes, (uint)outBytes.Length)) {
+                throw new InvalidOperationException("WIMSetImageInformation failed. Win32 error: " + Marshal.GetLastWin32Error());
+            }
+            summary = "Updated missing WIM metadata (NAME='" + name + "', DESCRIPTION='" + desc + "', FLAGS='" + (editionId ?? "") + "')";
+            return true;
+        }
+        finally {
+            if (pInfo != IntPtr.Zero) LocalFree(pInfo);
+            if (hImage != IntPtr.Zero) WIMCloseHandle(hImage);
+            if (hWim != IntPtr.Zero) WIMCloseHandle(hWim);
+        }
+    }
+}
+'@
+    }
+    $summary = ""
+    $tempDir = Join-Path -Path $env:TEMP -ChildPath ("wid_wimmeta_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+    try {
+        $updated = [WimMetadataHelper]::EnsureRequiredFields($WimPath, [uint32]$ImageIndex, $FallbackName, $tempDir, [ref]$summary)
+        Write-Log -msg $summary
+        return $updated
+    }
+    finally {
+        Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Oscdimg Path
 $OscdimgPath = "$env:SystemDrive\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg"
 $Oscdimg = Join-Path -Path $OscdimgPath -ChildPath 'oscdimg.exe'
@@ -442,6 +595,17 @@ $sourceDrive = "${sourceDriveLetter}:\"                             # Source Dri
 $destinationPath = "$env:SystemDrive\WIDTemp\winlite"               # Destination Path
 $installMountDir = "$env:SystemDrive\WIDTemp\mountdir\installWIM"   # Mount Directory
 
+# Clean previous mounts and temp directory to avoid stale file pollution
+Invoke-DismFailsafe { Clear-WindowsCorruptMountPoint } { & dism.exe /Cleanup-Mountpoints }
+if (Test-Path $destinationPath) {
+    Write-Host "Cleaning up previous temporary files..." -ForegroundColor DarkGray
+    Write-Log -msg "Cleaning existing destination directory: $destinationPath"
+    Remove-Item -Path $destinationPath -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+}
+if (Test-Path $installMountDir) {
+    Remove-Item -Path $installMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+}
+
 # Copy Files
 Write-Host "`nCopying files from " -NoNewline; Write-Host "`"$sourceDrive`"" -ForegroundColor Yellow -NoNewline; Write-Host " to " -NoNewline; Write-Host "`"$destinationPath`"" -ForegroundColor Yellow; Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
 try {
@@ -449,7 +613,7 @@ try {
     Write-Log -msg "Starting file copy operation..."
 
     # Using Robocopy to copy files
-    $robocopyOutput = & robocopy.exe $sourceDrive $destinationPath /E /COPY:DAT /R:3 /W:5 /MT:8 /NFL /NDL /NP 2>&1
+    $robocopyOutput = & robocopy.exe $sourceDrive $destinationPath /E /PURGE /COPY:DAT /R:3 /W:5 /MT:8 /NFL /NDL /NP 2>&1
     $robocopyExitCode = $LASTEXITCODE
     $robocopyOutput | Write-Log
     if ($robocopyExitCode -le 7) {
@@ -1532,13 +1696,14 @@ catch {
 
 Write-Log -msg "Exporting image"
 $tempWimPath = "$destinationPath\sources\install_temp.wim"
+$destImageName = if ($selectedImage.ImageName -and $selectedImage.ImageName -ne "<undefined>") { $selectedImage.ImageName } elseif ($winEdition) { $winEdition } else { "Windows" }
 $exportSuccess = $false
 
 if ($DoESDConvert) {
     Write-Host ("`n[INFO] Compressing image to esd...") -ForegroundColor Cyan
     Write-Log -msg "Compressing image to esd"
     try {
-        $process = Start-Process -FilePath "dism.exe" -ArgumentList "/Export-Image /SourceImageFile:`"$destinationPath\sources\install.wim`" /SourceIndex:$sourceIndex /DestinationImageFile:`"$tempWimPath`" /Compress:Recovery /CheckIntegrity" -Wait -NoNewWindow -PassThru
+        $process = Start-Process -FilePath "dism.exe" -ArgumentList "/Export-Image /SourceImageFile:`"$destinationPath\sources\install.wim`" /SourceIndex:$sourceIndex /DestinationImageFile:`"$tempWimPath`" /DestinationName:`"$destImageName`" /Compress:Recovery /CheckIntegrity" -Wait -NoNewWindow -PassThru
         if ($process.ExitCode -eq 0 -and (Test-Path $tempWimPath)) {
             $exportSuccess = $true
             Write-Host ("[OK] Compression completed") -ForegroundColor Green
@@ -1556,7 +1721,7 @@ else {
     Write-Host ("`n[INFO] Exporting image to wim...") -ForegroundColor Cyan
     Write-Log -msg "Exporting image to wim"
     try {
-        Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -CompressionType Maximum -CheckIntegrity} {dism /Export-Image /SourceImageFile:$destinationPath\sources\install.wim /SourceIndex:$sourceIndex /DestinationImageFile:$tempWimPath /compress:max}
+        Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -DestinationName $destImageName -CompressionType Maximum -CheckIntegrity} {& dism.exe /Export-Image "/SourceImageFile:$destinationPath\sources\install.wim" "/SourceIndex:$sourceIndex" "/DestinationImageFile:$tempWimPath" "/DestinationName:$destImageName" /compress:max /CheckIntegrity}
         if (Test-Path $tempWimPath) {
             $exportSuccess = $true
             Write-Host ("[OK] Export completed successfully") -ForegroundColor Green
@@ -1590,6 +1755,18 @@ if ($exportSuccess) {
     Exit
 }
 
+# Ensure exported WIM metadata is complete for Windows Setup
+# Skip when ESD compression was used
+if (-not $DoESDConvert) {
+    try {
+        Ensure-WimImageMetadata -WimPath "$destinationPath\sources\install.wim" -ImageIndex 1 -FallbackName $destImageName | Out-Null
+    }
+    catch {
+        Write-Warning "Failed to verify/update WIM XML metadata: $_"
+        Write-Log -msg "Warning: Ensure-WimImageMetadata failed: $_"
+    }
+}
+
 # Verify the WIM file is accessible and valid
 try {
     $wimPath = Get-WindowsImage -ImagePath "$destinationPath\sources\install.wim" -ErrorAction Stop
@@ -1610,10 +1787,19 @@ try {
     Write-Log -msg "WIM validation failed: $_"
 }
 
+# Ensure sources directory is sanitized: remove temp/duplicate images
+$sourcesDir = Join-Path -Path $destinationPath -ChildPath "sources"
+$tempWim = Join-Path -Path $sourcesDir -ChildPath "install_temp.wim"
+if (Test-Path $tempWim) { Remove-Item -Path $tempWim -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log }
+if ((Test-Path "$sourcesDir\install.wim") -and (Test-Path "$sourcesDir\install.esd")) {
+    Write-Log -msg "Both install.wim and install.esd found in sources. Removing duplicate to prevent oversized ISO."
+    Remove-Item -Path "$sourcesDir\install.esd" -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+}
+
 Write-Log -msg "Checking required files"
 if ($outputISO) {
-    $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
     $ISOFileName = [System.IO.Path]::GetFileNameWithoutExtension($outputISO)
+    $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
 } else {
     do {
         $ISOFileName = Read-Host -Prompt "`nEnter the name for the ISO file (without extension)"

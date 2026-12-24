@@ -25,13 +25,6 @@
             <DynamicUpdate>
                 <WillShowUI>OnError</WillShowUI>
             </DynamicUpdate>
-            <UserData>
-                <ProductKey>
-                    <Key></Key>
-                    <WillShowUI>Always</WillShowUI>
-                </ProductKey>
-                <AcceptEula>false</AcceptEula>
-            </UserData>
             <EnableNetwork>false</EnableNetwork>
             <EnableFirewall>true</EnableFirewall>
         </component>

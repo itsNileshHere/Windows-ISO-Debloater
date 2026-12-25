@@ -122,7 +122,8 @@ function Write-Log {
     process {
         $content = if ($msg) { $msg } elseif ($null -ne $InputObj) { if ($InputObj -is [string]) { $InputObj } else { $InputObj | Out-String } } else { return }
         if (-not $Raw -and ($content = $content.Trim())) {
-            $lines = @($content -split '\n' | Where-Object { $_.Trim() })
+            $lines = @($content -split '\n' | Where-Object { $t = $_.Trim(); $t -and -not ($t -match '^\[=*\s*(\d+(?:\.\d+)?)%\s*=*\s*\]$' -and [double]$matches[1] -lt 100) })
+            if ($lines.Count -eq 0) { return }
             $cut = $lines | Where-Object { $_ -match '^\s*\+\s*(CategoryInfo|FullyQualifiedErrorId)\s*:' } | Select-Object -First 1
             if ($cut) { $lines = $lines[0..($lines.IndexOf($cut) - 1)] }
             if ($lines.Count -gt 1) {
@@ -183,6 +184,13 @@ function Get-ParameterValue {
 
 # Cleanup Function
 function Remove-TempFiles {
+    if ($script:bootJob) {
+        $null = Wait-Job -Job $script:bootJob
+        $jobRes = Receive-Job -Job $script:bootJob -ErrorAction SilentlyContinue | Select-Object -Last 1
+        if ($jobRes -and $jobRes.Logs) { $jobRes.Logs | Write-Log }
+        Remove-Job -Job $script:bootJob -Force -ErrorAction SilentlyContinue
+        $script:bootJob = $null
+    }
     $widTempRoot = "$env:SystemDrive\WIDTemp"
     $widMountRoot = Join-Path $widTempRoot "mountdir"
     $mountedDirs = @(
@@ -907,6 +915,146 @@ $DoDriverIntegrate = Get-ParameterValue -ParameterValue $DriverIntegrate -Defaul
 $DoESDConvert = Get-ParameterValue -ParameterValue $ESDConvert -DefaultValue $false -Question "Compress the ISO?" -Description "Recommended but slow: Reduces ISO file size"
 $DoUseOscdimg = Get-ParameterValue -ParameterValue $useOscdimg -DefaultValue $true -Question "Use Oscdimg for ISO creation?" -Description "Recommended: Oscdimg is more reliable"
 
+# Start boot.wim Index 2 servicing in parallel with install.wim servicing (separate WIM, mountdir, scratchdir, LogPath, x* hives)
+$script:bootJob = $null
+$bootWimPath = Join-Path $destinationPath "sources\boot.wim"
+$hasBootIndex2 = (Test-Path -Path $bootWimPath -PathType Leaf) -and [bool](@(Get-ImageIndex -ImagePath $bootWimPath) | Where-Object { $_ -and $_.Index -eq 2 })
+$bootBuild = 0
+if ($hasBootIndex2) {
+    if ($useDISM -ine "yes") {
+        try { $bootBuild = [int](Get-WindowsImage -ImagePath $bootWimPath -Index 2 -ErrorAction Stop).Build }
+        catch { Write-Log -msg "Get-WindowsImage boot.wim build lookup failed: $_" }
+    }
+    if ($bootBuild -le 0) {
+        $bootInfo = & dism.exe /get-wiminfo "/wimfile:$bootWimPath" /index:2 /english 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -and $bootInfo -match '(?m)^\s*Version\s*:\s*\d+\.\d+\.(\d+)(?:\.\d+)?\s*$') {
+            $bootBuild = [int]$matches[1]
+        }
+    }
+    Write-Log -msg "boot.wim index 2 detected build: $bootBuild"
+}
+
+$needClassicSetup = $hasBootIndex2 -and ($bootBuild -ge 26040)
+if ($hasBootIndex2 -and ($DoTPMBypass -or $needClassicSetup)) {
+    $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
+    $bootScratchDir = "$env:SystemDrive\WIDTemp\boot_scratch"
+    $bootDismLog = "$env:SystemDrive\WIDTemp\boot_dism.log"
+    Write-Host ("`n[INFO] Starting boot.wim servicing in background...") -ForegroundColor Cyan
+    Write-Log -msg "Starting parallel boot.wim job (TPMBypass=$DoTPMBypass, ClassicSetup=$needClassicSetup, Build=$bootBuild)"
+    $script:bootJob = Start-Job -ArgumentList $bootWimPath, $bootMountDir, $bootScratchDir, $bootDismLog, $DoTPMBypass, $needClassicSetup, $bootBuild, $useDISM -ScriptBlock {
+        param($wimPath, $mountDir, $scratchDir, $dismLog, $doTpm, $doClassic, $bBuild, $forceDism)
+        $logs = New-Object 'System.Collections.Generic.List[string]'
+        $bootSysHive = Join-Path $mountDir "Windows\System32\config\SYSTEM"
+        $bootMounted = $false
+        $bootCommitted = $false
+        $bootErr = ""
+        $bootStatus = if ($doTpm -and $doClassic) { "TPM Bypass & Classic Setup configured" } elseif ($doTpm) { "TPM Bypass Successful" } else { "Classic Setup configured" }
+        $loadedHives = New-Object 'System.Collections.Generic.List[string]'
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            New-Item -ItemType Directory -Path $mountDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $scratchDir -Force | Out-Null
+            $dismLogArgs = @("/LogPath:$dismLog", "/ScratchDir:$scratchDir")
+            $psLogParams = @{ LogPath = $dismLog; ScratchDirectory = $scratchDir; ErrorAction = 'Stop' }
+            $mountDismArgs = @("/mount-image", "/imagefile:$wimPath", "/index:2", "/mountdir:$mountDir") + $dismLogArgs
+            if ($forceDism -ieq "yes") {
+                [void]$logs.Add((& dism.exe @mountDismArgs 2>&1 | Out-String).Trim())
+            } else {
+                try { [void]$logs.Add((Mount-WindowsImage -ImagePath $wimPath -Index 2 -Path $mountDir @psLogParams 2>&1 | Out-String).Trim()) }
+                catch { [void]$logs.Add((& dism.exe @mountDismArgs 2>&1 | Out-String).Trim()) }
+            }
+            if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) { throw "Failed to mount boot.wim index 2" }
+            $bootMounted = $true
+
+            $hiveMap = @(@{ Name = 'HKLM\xSYSTEM'; Path = $bootSysHive })
+            if ($doTpm) {
+                $hiveMap += @(
+                    @{ Name = 'HKLM\xDEFAULT'; Path = (Join-Path $mountDir "Windows\System32\config\default") },
+                    @{ Name = 'HKLM\xNTUSER'; Path = (Join-Path $mountDir "Users\Default\ntuser.dat") },
+                    @{ Name = 'HKLM\xSOFTWARE'; Path = (Join-Path $mountDir "Windows\System32\config\SOFTWARE") }
+                )
+            }
+            foreach ($hive in $hiveMap) {
+                [void]$logs.Add((& reg.exe load $hive.Name $hive.Path 2>&1 | Out-String).Trim())
+                if ($LASTEXITCODE -ne 0) { throw "Failed to load $($hive.Name) (exit $LASTEXITCODE)" }
+                $null = $loadedHives.Add($hive.Name)
+            }
+
+            if ($doTpm) {
+                $tpmCmds = @(
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassTPMCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassSecureBootCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassStorageCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassCPUCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassRAMCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\LabConfig", "/v", "BypassDiskCheck", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSYSTEM\Setup\MoSetup", "/v", "AllowUpgradesWithUnsupportedTPMOrCPU", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache", "/v", "SV1", "/t", "REG_DWORD", "/d", "0", "/f"),
+                    @("add", "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache", "/v", "SV2", "/t", "REG_DWORD", "/d", "0", "/f"),
+                    @("add", "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "/v", "HideUnsupportedHardwareNotifications", "/t", "REG_DWORD", "/d", "1", "/f"),
+                    @("add", "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk", "/v", "HwReqChkVars", "/t", "REG_MULTI_SZ", "/d", "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192", "/f"),
+                    @("add", "HKLM\xNTUSER\Software\Microsoft\PCHC", "/v", "UpgradeEligibility", "/t", "REG_DWORD", "/d", "1", "/f")
+                )
+                foreach ($cmd in $tpmCmds) {
+                    [void]$logs.Add((& reg.exe @cmd 2>&1 | Out-String).Trim())
+                }
+            }
+
+            if ($doClassic -and (Test-Path -Path (Join-Path $mountDir "sources\setup.exe") -PathType Leaf)) {
+                [void]$logs.Add((& reg.exe add "HKLM\xSYSTEM\Setup" /v "CmdLine" /t REG_SZ /d "X:\sources\setup.exe" /f 2>&1 | Out-String).Trim())
+                [void]$logs.Add("Configured classic Setup (CmdLine=X:\sources\setup.exe) for boot.wim build $bBuild")
+            }
+
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            while ($loadedHives.Count -gt 0) {
+                $hiveName = $loadedHives[$loadedHives.Count - 1]
+                [void]$logs.Add((& reg.exe unload $hiveName 2>&1 | Out-String).Trim())
+                if ($LASTEXITCODE -ne 0) { throw "Failed to unload $hiveName (exit $LASTEXITCODE)" }
+                $loadedHives.RemoveAt($loadedHives.Count - 1)
+            }
+
+            $commitDismArgs = @("/unmount-image", "/mountdir:$mountDir", "/commit") + $dismLogArgs
+            if ($forceDism -ieq "yes") {
+                [void]$logs.Add((& dism.exe @commitDismArgs 2>&1 | Out-String).Trim())
+            } else {
+                try { [void]$logs.Add((Dismount-WindowsImage -Path $mountDir -Save @psLogParams 2>&1 | Out-String).Trim()) }
+                catch { [void]$logs.Add((& dism.exe @commitDismArgs 2>&1 | Out-String).Trim()) }
+            }
+            if (Test-Path -Path $bootSysHive -PathType Leaf) { throw "boot.wim commit did not dismount $mountDir" }
+            $bootCommitted = $true
+        }
+        catch {
+            $bootErr = "$_"
+            [void]$logs.Add("boot.wim job error: $_")
+        }
+        finally {
+            if ($loadedHives.Count -gt 0) {
+                [GC]::Collect()
+                [GC]::WaitForPendingFinalizers()
+                while ($loadedHives.Count -gt 0) {
+                    [void]$logs.Add((& reg.exe unload $loadedHives[$loadedHives.Count - 1] 2>&1 | Out-String).Trim())
+                    $loadedHives.RemoveAt($loadedHives.Count - 1)
+                }
+            }
+            if ($bootMounted -and -not $bootCommitted) {
+                $discardDismArgs = @("/unmount-image", "/mountdir:$mountDir", "/discard") + $dismLogArgs
+                if ($forceDism -ieq "yes") {
+                    [void]$logs.Add((& dism.exe @discardDismArgs 2>&1 | Out-String).Trim())
+                } else {
+                    try { [void]$logs.Add((Dismount-WindowsImage -Path $mountDir -Discard @psLogParams 2>&1 | Out-String).Trim()) }
+                    catch { [void]$logs.Add((& dism.exe @discardDismArgs 2>&1 | Out-String).Trim()) }
+                }
+            }
+            if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) {
+                Remove-Item -Path $mountDir -Recurse -Force -ErrorAction SilentlyContinue | Out-Null
+            }
+            Remove-Item -Path $scratchDir -Recurse -Force -ErrorAction SilentlyContinue | Out-Null
+        }
+        [PSCustomObject]@{ Ok = $bootCommitted; Status = $bootStatus; Logs = @($logs | Where-Object { $_ }); Error = $bootErr; DismLog = $dismLog }
+    }
+}
+
 # Comment out the package don't wanna remove
 $appxPatternsToRemove = @(
     "Microsoft.Microsoft3DViewer*",             # 3DViewer
@@ -985,73 +1133,167 @@ $windowsPackagesToRemove = @(
     "Microsoft-Windows-StepsRecorder-Package*"
 )
 
+function Get-ImageInventory {
+    param(
+        [Parameter(Mandatory = $true)][string]$MountPath,
+        [Parameter(Mandatory = $true)][ValidateSet('AppX', 'Capability', 'WindowsPackage')][string]$PackageType
+    )
+    if ($useDISM -ine "yes") {
+        try {
+            switch ($PackageType) {
+                'AppX' { return @(Get-ProvisionedAppxPackage -Path $MountPath -ErrorAction Stop | ForEach-Object { [string]$_.PackageName } | Where-Object { $_ }) }
+                'Capability' { return @(Get-WindowsCapability -Path $MountPath -ErrorAction Stop | Where-Object { $_.State -ne 'NotPresent' } | ForEach-Object { [string]$_.Name } | Where-Object { $_ }) }
+                'WindowsPackage' { return @(Get-WindowsPackage -Path $MountPath -ErrorAction Stop | ForEach-Object { [string]$_.PackageName } | Where-Object { $_ }) }
+            }
+        }
+        catch {
+            Write-Log -msg "Get-$PackageType failed, falling back to dism.exe: $_"
+        }
+    }
+
+    $results = New-Object 'System.Collections.Generic.List[string]'
+    if ($PackageType -eq 'Capability') {
+        $output = @(& dism.exe "/image:$MountPath" /Get-Capabilities /english 2>$null)
+        $pendingName = $null
+        foreach ($line in $output) {
+            if ($line -match '^\s*Capability Identity\s*:\s*(.+)$') { $pendingName = $matches[1].Trim() }
+            elseif ($pendingName -and $line -match '^\s*State\s*:\s*(.+)$') {
+                if ($matches[1].Trim() -notmatch '^Not\s*Present$') { [void]$results.Add($pendingName) }
+                $pendingName = $null
+            }
+        }
+        if ($pendingName) { [void]$results.Add($pendingName) }
+    }
+    else {
+        $dismVerb = if ($PackageType -eq 'AppX') { '/Get-ProvisionedAppxPackages' } else { '/Get-Packages' }
+        $namePattern = if ($PackageType -eq 'AppX') { '^\s*PackageName\s*:\s*(.+)$' } else { '^\s*Package Identity\s*:\s*(.+)$' }
+        foreach ($line in @(& dism.exe "/image:$MountPath" $dismVerb /english 2>$null)) {
+            if ($line -match $namePattern) { [void]$results.Add($matches[1].Trim()) }
+        }
+    }
+    return $results.ToArray()
+}
+
+function Invoke-DismBatchRemove {
+    param(
+        [Parameter(Mandatory = $true)][string]$MountPath,
+        [Parameter(Mandatory = $true)][ValidateSet('Capability', 'WindowsPackage')][string]$PackageType,
+        [Parameter(Mandatory = $true)][string[]]$Names
+    )
+    $results = New-Object 'System.Collections.Hashtable' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (-not $Names -or $Names.Count -eq 0) { return $results }
+    $isCapability = ($PackageType -eq 'Capability')
+    $removeVerb = if ($isCapability) { '/Remove-Capability' } else { '/Remove-Package' }
+    $nameFlag = if ($isCapability) { '/CapabilityName:' } else { '/PackageName:' }
+
+    # Process up to 20 items per DISM call (stays well under Windows' 32 KB command-line limit)
+    for ($start = 0; $start -lt $Names.Count; $start += 20) {
+        $end = [Math]::Min($start + 19, $Names.Count - 1)
+        $batch = @($Names[$start..$end])
+        $batchSucceeded = $false
+
+        if ($batch.Count -gt 1) {
+            $dismArgs = @("/image:$MountPath", $removeVerb) + @($batch | ForEach-Object { "$nameFlag$_" })
+            if (-not $isCapability) { $dismArgs += '/NoRestart' }
+            $dismArgs += '/english'
+            & dism.exe @dismArgs 2>&1 | Write-Log
+            if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
+                $batchSucceeded = $true
+                foreach ($itemName in $batch) { $results[$itemName] = $true }
+            }
+            else {
+                Write-Log -msg "Batch $removeVerb failed (exit $LASTEXITCODE); falling back per item for $($batch.Count) item(s)"
+            }
+        }
+
+        if (-not $batchSucceeded) {
+            foreach ($itemName in $batch) {
+                $script:pkgRemoveExit = 0
+                try {
+                    if ($isCapability) {
+                        Invoke-DismFailsafe { Remove-WindowsCapability -Path $MountPath -Name $itemName -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Capability "/CapabilityName:$itemName" /english; $script:pkgRemoveExit = $LASTEXITCODE }
+                    }
+                    else {
+                        Invoke-DismFailsafe { Remove-WindowsPackage -Path $MountPath -PackageName $itemName -NoRestart -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Package "/PackageName:$itemName" /NoRestart /english; $script:pkgRemoveExit = $LASTEXITCODE }
+                    }
+                    $removed = ($script:pkgRemoveExit -eq 0 -or $script:pkgRemoveExit -eq 3010)
+                    $results[$itemName] = $removed
+                    if (-not $removed) { Write-Log -msg "Removing $PackageType $itemName failed (exit $script:pkgRemoveExit)" }
+                }
+                catch {
+                    $results[$itemName] = $false
+                    Write-Log -msg "Removing $PackageType $itemName failed: $_"
+                }
+            }
+        }
+    }
+    return $results
+}
+
 function Remove-Packages {
     param( [string[]]$Patterns, [string]$SectionTitle, [string]$PackageType, [string]$MountPath, [int]$StartIndex = 1, [int]$TotalCount, [int]$StatusColumn )
 
-    # Package configurations
-    $config = @{
-        'AppX' = @{
-            GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath }
-            FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$($item.PackageName)"; $script:pkgRemoveExit = $LASTEXITCODE } }
-            LogPrefix = 'AppX package'
-        }
-        'Capability' = @{
-            GetCommand = { Get-WindowsCapability -Path $MountPath }
-            FilterProperty = 'Name'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsCapability -Path $MountPath -Name $item.Name -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Capability "/CapabilityName:$($item.Name)"; $script:pkgRemoveExit = $LASTEXITCODE } }
-            LogPrefix = 'capability'
-        }
-        'WindowsPackage' = @{
-            GetCommand = { Get-WindowsPackage -Path $MountPath }
-            FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -NoRestart -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Package "/PackageName:$($item.PackageName)" /NoRestart; $script:pkgRemoveExit = $LASTEXITCODE } }
-            LogPrefix = 'Windows package'
-        }
-    }
     if ($SectionTitle) { Write-Host "`n$SectionTitle" -ForegroundColor Cyan; Write-Log -msg $SectionTitle }
 
-    # Validate Package Type
-    $cfg = $config[$PackageType]
-    $filterProp = $cfg.FilterProperty
+    $inventory = @()
+    try {
+        $inventory = @(Get-ImageInventory -MountPath $MountPath -PackageType $PackageType)
+    }
+    catch {
+        Write-Log -msg "Failed to enumerate $PackageType list: $_"
+    }
 
-    for ($i = 0; $i -lt $Patterns.Count; $i++) {
-        $pattern = $Patterns[$i]
-        $displayName = $pattern.TrimEnd('*')
-        $counter = "[{0}/{1}]" -f ($StartIndex + $i), $TotalCount
-        $initialOutput = "  $counter $displayName"
+    # Match all patterns once against cached inventory and deduplicate exact names
+    $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $uniqueMatches = New-Object 'System.Collections.Generic.List[string]'
+    $matchesByPattern = @()
+    foreach ($pattern in $Patterns) {
+        $patternItems = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($itemName in @($inventory | Where-Object { $_ -like $pattern })) {
+            if ($seenNames.Add($itemName)) {
+                [void]$uniqueMatches.Add($itemName)
+                [void]$patternItems.Add($itemName)
+            }
+        }
+        $matchesByPattern += ,$patternItems.ToArray()
+    }
 
-        Write-Host $initialOutput -NoNewline    # Display initial output
-        try {
-            $items = & $cfg.GetCommand | Where-Object { $_.$filterProp -like $pattern }
-            $itemsRemoved = 0
-            $itemsFailed = 0
-            foreach ($item in $items) {
+    $results = New-Object 'System.Collections.Hashtable' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($uniqueMatches.Count -gt 0) {
+        Write-Host ("  Removing $($uniqueMatches.Count) matched $PackageType item(s)...") -ForegroundColor DarkGray
+        if ($PackageType -eq 'AppX') {
+            foreach ($appName in $uniqueMatches) {
+                $script:pkgRemoveExit = 0
                 try {
-                    $script:pkgRemoveExit = 0
-                    & $cfg.RemoveCommand $item 2>&1 | Write-Log
-                    if ($script:pkgRemoveExit -eq 0) { $itemsRemoved++ }
-                    else { $itemsFailed++; Write-Log -msg "Removing $($cfg.LogPrefix) $($item.$filterProp) failed (exit $script:pkgRemoveExit)" }
+                    Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $appName -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$appName" /english; $script:pkgRemoveExit = $LASTEXITCODE }
+                    $removed = ($script:pkgRemoveExit -eq 0 -or $script:pkgRemoveExit -eq 3010)
+                    $results[$appName] = $removed
+                    if (-not $removed) { Write-Log -msg "Removing AppX package $appName failed (exit $script:pkgRemoveExit)" }
                 }
                 catch {
-                    $itemsFailed++
-                    $itemName = $item.$filterProp
-                    Write-Log -msg "Removing $($cfg.LogPrefix) $itemName failed: $_"
+                    $results[$appName] = $false
+                    Write-Log -msg "Removing AppX package $appName failed: $_"
                 }
             }
+        }
+        else {
+            Write-Log -msg "Batch removing $($uniqueMatches.Count) $PackageType item(s)"
+            $results = Invoke-DismBatchRemove -MountPath $MountPath -PackageType $PackageType -Names $uniqueMatches.ToArray()
+        }
+    }
 
-            # Show status
-            $padding = $StatusColumn - $initialOutput.Length
-            $spaces = ' ' * $padding
-            if ($itemsRemoved -gt 0) { Write-Host "$spaces[REMOVED]" -ForegroundColor Green }
-            elseif ($itemsFailed -gt 0) { Write-Host "$spaces[FAILED]" -ForegroundColor Red }
-            else { Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow }
+    for ($i = 0; $i -lt $Patterns.Count; $i++) {
+        $displayName = $Patterns[$i].TrimEnd('*')
+        $label = "  [{0}/{1}] {2}" -f ($StartIndex + $i), $TotalCount, $displayName
+        $removedCount = 0
+        $failedCount = 0
+        foreach ($itemName in @($matchesByPattern[$i])) {
+            if ($results[$itemName]) { $removedCount++ } else { $failedCount++ }
         }
-        catch {
-            Write-Log -msg "Failed to remove $PackageType matching '$pattern': $_"
-            $padding = $StatusColumn - $initialOutput.Length
-            Write-Host "$(' ' * $padding)[ERROR]" -ForegroundColor Red
-        }
+        $spaces = ' ' * [Math]::Max(1, $StatusColumn - $label.Length)
+        if ($removedCount -gt 0) { Write-Host "$label$spaces[REMOVED]" -ForegroundColor Green }
+        elseif ($failedCount -gt 0) { Write-Host "$label$spaces[FAILED]" -ForegroundColor Red }
+        else { Write-Host "$label$spaces[NOT FOUND]" -ForegroundColor Yellow }
     }
 }
 
@@ -1138,21 +1380,26 @@ if ($DoEDGERemove) {
         "MicrosoftWindows.Client.WebExperience*"        # Removing Breaks Widgets
     )
 
-    # Remove Edge Packages
+    # Remove Edge Packages (enumerate once after /Remove-Edge)
+    $edgeAppX = @(Get-ImageInventory -MountPath $installMountDir -PackageType 'AppX')
+    $removedEdgeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($pattern in $EDGEpatterns) {
-        $matchedPackages = Get-ProvisionedAppxPackage -Path $installMountDir |
-        Where-Object { $_.PackageName -like $pattern }
-        foreach ($package in $matchedPackages) {
-            Invoke-DismFailsafe {Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $package.PackageName} {dism /image:$installMountDir /Remove-ProvisionedAppxPackage /PackageName:$($package.PackageName)}
+        foreach ($pkgName in @($edgeAppX | Where-Object { $_ -like $pattern })) {
+            if ($removedEdgeSet.Add($pkgName)) {
+                Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $installMountDir -PackageName $pkgName -ErrorAction Stop } { & dism.exe "/image:$installMountDir" /Remove-ProvisionedAppxPackage "/PackageName:$pkgName" /english }
+            }
         }
     }
 
     # Remove WebView2 if not already removed
-    Get-WindowsCapability -Path $installMountDir | Where-Object { $_.Name -like "Edge.Webview2.Platform*" } |
-        ForEach-Object { Invoke-DismFailsafe {Remove-WindowsCapability -Path $installMountDir -Name $_.Name} {dism /image:$installMountDir /Remove-Capability /CapabilityName:$($_.Name)} }
-
-    Get-WindowsPackage -Path $installMountDir | Where-Object { $_.PackageName -like "Microsoft-Edge-WebView-FOD-Package*" } |
-        ForEach-Object { Invoke-DismFailsafe {Remove-WindowsPackage -Path $installMountDir -PackageName $_.PackageName} {dism /image:$installMountDir /Remove-Package /PackageName:$($_.PackageName)} }
+    $edgeCaps = @(Get-ImageInventory -MountPath $installMountDir -PackageType 'Capability' | Where-Object { $_ -like "Edge.Webview2.Platform*" })
+    if ($edgeCaps.Count -gt 0) {
+        $null = Invoke-DismBatchRemove -MountPath $installMountDir -PackageType 'Capability' -Names $edgeCaps
+    }
+    $edgePkgs = @(Get-ImageInventory -MountPath $installMountDir -PackageType 'WindowsPackage' | Where-Object { $_ -like "Microsoft-Edge-WebView-FOD-Package*" })
+    if ($edgePkgs.Count -gt 0) {
+        $null = Invoke-DismBatchRemove -MountPath $installMountDir -PackageType 'WindowsPackage' -Names $edgePkgs
+    }
 
     # Modifying reg keys
     Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
@@ -1359,9 +1606,12 @@ if ($buildNumber -ge 22000) {
                     }
                 })
             }
-            foreach ($pkgId in $pkgIds) {
-                Invoke-DismFailsafe { Remove-WindowsPackage -Path $installMountDir -PackageName $pkgId -NoRestart } { & dism.exe "/image:$installMountDir" /Remove-Package "/PackageName:$pkgId" /NoRestart }
-                Write-Log -msg "Removed CBS AI package: $pkgId"
+            if ($pkgIds.Count -gt 0) {
+                $aiPkgRes = Invoke-DismBatchRemove -MountPath $installMountDir -PackageType 'WindowsPackage' -Names $pkgIds
+                foreach ($pkgId in $pkgIds) {
+                    if ($aiPkgRes[$pkgId]) { Write-Log -msg "Removed CBS AI package: $pkgId" }
+                    else { Write-Log -msg "Failed to remove CBS AI package: $pkgId" }
+                }
             }
         }
         catch { Write-Log -msg "CBS AI package removal error: $_" }
@@ -1882,115 +2132,6 @@ else {
     Write-Log -msg "TPM Bypass cancelled"
 }
 
-# Modify boot.wim Index 2 once for TPM Bypass and/or 24H2+ classic Setup
-$bootWimPath = Join-Path $destinationPath "sources\boot.wim"
-$hasBootIndex2 = (Test-Path -Path $bootWimPath -PathType Leaf) -and [bool](@(Get-ImageIndex -ImagePath $bootWimPath) | Where-Object { $_ -and $_.Index -eq 2 })
-$bootBuild = 0
-if ($hasBootIndex2) {
-    if ($useDISM -ine "yes") {
-        try { $bootBuild = [int](Get-WindowsImage -ImagePath $bootWimPath -Index 2 -ErrorAction Stop).Build }
-        catch { Write-Log -msg "Get-WindowsImage boot.wim build lookup failed: $_" }
-    }
-    if ($bootBuild -le 0) {
-        $bootInfo = & dism.exe /get-wiminfo "/wimfile:$bootWimPath" /index:2 /english 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0 -and $bootInfo -match '(?m)^\s*Version\s*:\s*\d+\.\d+\.(\d+)(?:\.\d+)?\s*$') {
-            $bootBuild = [int]$matches[1]
-        }
-    }
-    Write-Log -msg "boot.wim index 2 detected build: $bootBuild"
-}
-
-$needClassicSetup = $hasBootIndex2 -and ($bootBuild -ge 26040)
-if ($hasBootIndex2 -and ($DoTPMBypass -or $needClassicSetup)) {
-    $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
-    $bootSysHive = Join-Path $bootMountDir "Windows\System32\config\SYSTEM"
-    $bootMounted = $false
-    $bootCommitted = $false
-    $loadedBootHives = New-Object System.Collections.Generic.List[string]
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        if ($needClassicSetup -and -not $DoTPMBypass) {
-            Write-Host ("`n[INFO] Configuring classic Setup for 24H2+ WinPE...") -ForegroundColor Cyan
-        }
-        New-Item -ItemType Directory -Path $bootMountDir -Force 2>&1 | Write-Log
-        Invoke-DismFailsafe { Mount-WindowsImage -ImagePath $bootWimPath -Index 2 -Path $bootMountDir -ErrorAction Stop } { & dism.exe /mount-image "/imagefile:$bootWimPath" /index:2 "/mountdir:$bootMountDir" }
-        if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) { throw "Failed to mount boot.wim index 2" }
-        $bootMounted = $true
-
-        $hiveMap = @(
-            @{ Name = 'HKLM\xSYSTEM'; Path = $bootSysHive }
-        )
-        if ($DoTPMBypass) {
-            $hiveMap += @(
-                @{ Name = 'HKLM\xDEFAULT'; Path = (Join-Path $bootMountDir "Windows\System32\config\default") },
-                @{ Name = 'HKLM\xNTUSER'; Path = (Join-Path $bootMountDir "Users\Default\ntuser.dat") },
-                @{ Name = 'HKLM\xSOFTWARE'; Path = (Join-Path $bootMountDir "Windows\System32\config\SOFTWARE") }
-            )
-        }
-        foreach ($hive in $hiveMap) {
-            & reg.exe load $hive.Name $hive.Path 2>&1 | Write-Log
-            if ($LASTEXITCODE -ne 0) { throw "Failed to load $($hive.Name) (exit $LASTEXITCODE)" }
-            $null = $loadedBootHives.Add($hive.Name)
-        }
-
-        if ($DoTPMBypass) {
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassStorageCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassCPUCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassRAMCheck" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\LabConfig" /v "BypassDiskCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-            reg add "HKLM\xSYSTEM\Setup\MoSetup" /v "AllowUpgradesWithUnsupportedTPMOrCPU" /t REG_DWORD /d 1 /f 2>&1 | Write-Log
-            reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV1" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-            reg add "HKLM\xDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" /v "SV2" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-            reg add "HKLM\xSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "HideUnsupportedHardwareNotifications" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-            reg add "HKLM\xSOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v "HwReqChkVars" /t REG_MULTI_SZ /d "SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2\0SQ_RamMB=8192" /f 2>&1 | Write-Log
-            reg add "HKLM\xNTUSER\Software\Microsoft\PCHC" /v "UpgradeEligibility" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-        }
-
-        if ($needClassicSetup -and (Test-Path -Path (Join-Path $bootMountDir "sources\setup.exe") -PathType Leaf)) {
-            reg add "HKLM\xSYSTEM\Setup" /v "CmdLine" /t REG_SZ /d "X:\sources\setup.exe" /f 2>&1 | Write-Log
-            Write-Log -msg "Configured classic Setup (CmdLine=X:\sources\setup.exe) for boot.wim build $bootBuild"
-        }
-
-        [GC]::Collect()
-        [GC]::WaitForPendingFinalizers()
-        while ($loadedBootHives.Count -gt 0) {
-            $hiveName = $loadedBootHives[$loadedBootHives.Count - 1]
-            & reg.exe unload $hiveName 2>&1 | Write-Log
-            if ($LASTEXITCODE -ne 0) { throw "Failed to unload $hiveName (exit $LASTEXITCODE)" }
-            $loadedBootHives.RemoveAt($loadedBootHives.Count - 1)
-        }
-
-        Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Save -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /commit }
-        if (Test-Path -Path $bootSysHive -PathType Leaf) { throw "boot.wim commit did not dismount $bootMountDir" }
-        $bootCommitted = $true
-        $bootStatus = if ($DoTPMBypass) { "TPM Bypass Successful" } else { "Classic Setup configured" }
-        Write-Host ("[OK] $bootStatus") -ForegroundColor Green
-        Write-Log -msg "Successfully modified boot.wim ($bootStatus)"
-    }
-    catch {
-        Write-Log -msg "Failed to modify boot.wim: $_"
-    }
-    finally {
-        if ($loadedBootHives.Count -gt 0) {
-            [GC]::Collect()
-            [GC]::WaitForPendingFinalizers()
-            while ($loadedBootHives.Count -gt 0) {
-                & reg.exe unload $loadedBootHives[$loadedBootHives.Count - 1] 2>&1 | Write-Log
-                $loadedBootHives.RemoveAt($loadedBootHives.Count - 1)
-            }
-        }
-        if ($bootMounted -and -not $bootCommitted) {
-            Invoke-DismFailsafe { Dismount-WindowsImage -Path $bootMountDir -Discard -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$bootMountDir" /discard }
-        }
-        $ProgressPreference = 'Continue'
-        if (-not (Test-Path -Path $bootSysHive -PathType Leaf)) {
-            Remove-Item -Path $bootMountDir -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
-        }
-    }
-}
-
 # Bring back user folders
 if ($buildNumber -ge 22000) {
     if ($DoUserFoldersEnable) {
@@ -2034,6 +2175,34 @@ reg unload HKLM\zNTUSER 2>&1 | Write-Log
 reg unload HKLM\zSOFTWARE 2>&1 | Write-Log
 reg unload HKLM\zSYSTEM 2>&1 | Write-Log
 Write-Host ("[OK] Success") -ForegroundColor Green
+
+# Ensure parallel boot.wim servicing finished before driver integration or cleanup
+if ($script:bootJob) {
+    try {
+        $null = Wait-Job -Job $script:bootJob
+        $jobRes = Receive-Job -Job $script:bootJob -ErrorAction Stop | Select-Object -Last 1
+        if ($jobRes -and $jobRes.Logs) {
+            foreach ($line in $jobRes.Logs) { Write-Log -msg $line }
+        }
+        if ($jobRes -and $jobRes.Ok) {
+            Write-Host ("[OK] boot.wim: $($jobRes.Status)") -ForegroundColor Green
+            Write-Log -msg "Successfully modified boot.wim ($($jobRes.Status))"
+            if ($jobRes.DismLog -and (Test-Path -Path $jobRes.DismLog)) {
+                Remove-Item -Path $jobRes.DismLog -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
+            }
+        }
+        else {
+            Write-Log -msg "Failed to modify boot.wim: $(if ($jobRes) { $jobRes.Error } else { 'no job result' })"
+        }
+    }
+    catch {
+        Write-Log -msg "Failed to complete boot.wim job: $_"
+    }
+    finally {
+        Remove-Job -Job $script:bootJob -Force -ErrorAction SilentlyContinue
+        $script:bootJob = $null
+    }
+}
 
 # Integrate Intel RST/VMD Drivers
 if ($DoDriverIntegrate) {

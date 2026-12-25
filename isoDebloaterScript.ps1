@@ -263,21 +263,29 @@ function Set-Ownership {
             $sid = (New-Object System.Security.Principal.NTAccount("BUILTIN\Administrators")).Translate([System.Security.Principal.SecurityIdentifier])
             $rule = New-Object System.Security.AccessControl.RegistryAccessRule("Administrators", "FullControl", "ContainerInherit", "None", "Allow")
             foreach ($keyPath in $Registry) {
+                $key = $null
                 try {
                     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)
-                    if ($key) { $acl = $key.GetAccessControl()
+                    if ($key) {
+                        $acl = $key.GetAccessControl()
                         $acl.SetOwner($sid)
                         $key.SetAccessControl($acl)
                         $key.Close()
+                        $key.Dispose()
+                        $key = $null
                         $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions)
-                        if ($key) { $acl = $key.GetAccessControl()
+                        if ($key) {
+                            $acl = $key.GetAccessControl()
                             $acl.SetAccessRule($rule)
                             $key.SetAccessControl($acl)
-                            $key.Close()
                             Write-Log -msg "Set ownership for registry: $keyPath"
                         }
                     } else { Write-Log -msg "Unable to open reg-key: $keyPath" }
-                } catch {}
+                }
+                catch { Write-Log -msg "Failed to own reg-key: $keyPath - $($_.Exception.Message)" }
+                finally {
+                    if ($key) { $key.Close(); $key.Dispose(); $key = $null }
+                }
             }
             return $true
         } catch { Write-Log -msg "Failed to own reg-key: $($_.Exception.Message)"; return $false }
@@ -985,19 +993,19 @@ function Remove-Packages {
         'AppX' = @{
             GetCommand = { Get-ProvisionedAppxPackage -Path $MountPath }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$($item.PackageName)" } }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $item.PackageName -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$($item.PackageName)"; $script:pkgRemoveExit = $LASTEXITCODE } }
             LogPrefix = 'AppX package'
         }
         'Capability' = @{
             GetCommand = { Get-WindowsCapability -Path $MountPath }
             FilterProperty = 'Name'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsCapability -Path $MountPath -Name $item.Name } { & dism.exe "/image:$MountPath" /Remove-Capability "/CapabilityName:$($item.Name)" } }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsCapability -Path $MountPath -Name $item.Name -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Capability "/CapabilityName:$($item.Name)"; $script:pkgRemoveExit = $LASTEXITCODE } }
             LogPrefix = 'capability'
         }
         'WindowsPackage' = @{
             GetCommand = { Get-WindowsPackage -Path $MountPath }
             FilterProperty = 'PackageName'
-            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -NoRestart } { & dism.exe "/image:$MountPath" /Remove-Package "/PackageName:$($item.PackageName)" /NoRestart } }
+            RemoveCommand = { param($item) Invoke-DismFailsafe { Remove-WindowsPackage -Path $MountPath -PackageName $item.PackageName -NoRestart -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-Package "/PackageName:$($item.PackageName)" /NoRestart; $script:pkgRemoveExit = $LASTEXITCODE } }
             LogPrefix = 'Windows package'
         }
     }
@@ -1017,12 +1025,16 @@ function Remove-Packages {
         try {
             $items = & $cfg.GetCommand | Where-Object { $_.$filterProp -like $pattern }
             $itemsRemoved = 0
+            $itemsFailed = 0
             foreach ($item in $items) {
                 try {
+                    $script:pkgRemoveExit = 0
                     & $cfg.RemoveCommand $item 2>&1 | Write-Log
-                    $itemsRemoved++
+                    if ($script:pkgRemoveExit -eq 0) { $itemsRemoved++ }
+                    else { $itemsFailed++; Write-Log -msg "Removing $($cfg.LogPrefix) $($item.$filterProp) failed (exit $script:pkgRemoveExit)" }
                 }
                 catch {
+                    $itemsFailed++
                     $itemName = $item.$filterProp
                     Write-Log -msg "Removing $($cfg.LogPrefix) $itemName failed: $_"
                 }
@@ -1032,6 +1044,7 @@ function Remove-Packages {
             $padding = $StatusColumn - $initialOutput.Length
             $spaces = ' ' * $padding
             if ($itemsRemoved -gt 0) { Write-Host "$spaces[REMOVED]" -ForegroundColor Green }
+            elseif ($itemsFailed -gt 0) { Write-Host "$spaces[FAILED]" -ForegroundColor Red }
             else { Write-Host "$spaces[NOT FOUND]" -ForegroundColor Yellow }
         }
         catch {
@@ -1457,6 +1470,7 @@ if ($buildNumber -ge 22000) {
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\CPSS\Store\InkingAndTypingPersonalization" /v "Value" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\ClickToDo" /v "DisableClickToDo" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
             # Disable Copilot hardware key binding
+            Set-Ownership -Registry @("zNTUSER\Software\Microsoft\Windows\Shell\BrandedKey") | Out-Null
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\BrandedKey" /v "BrandedKeyChoiceType" /t REG_SZ /d "Search" /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Microsoft\Windows\Shell\BrandedKey" /v "AppAumid" /t REG_SZ /d " " /f 2>&1 | Write-Log
             reg add "HKLM\zNTUSER\Software\Policies\Microsoft\Windows\CopilotKey" /v "SetCopilotHardwareKey" /t REG_SZ /d " " /f 2>&1 | Write-Log
@@ -1533,21 +1547,31 @@ if ($buildNumber -ge 22000) {
             foreach ($relPath in $aiTaskTreeRelPaths) {
                 $psTreePath = "Registry::HKLM\$taskCacheTreeRel\$relPath"
                 if (Test-Path -Path $psTreePath) {
-                    $rootItem = Get-Item -Path $psTreePath -ErrorAction SilentlyContinue
-                    $childItems = @(Get-ChildItem -Path $psTreePath -Recurse -ErrorAction SilentlyContinue | Where-Object { $_ })
+                    $rootItem = $null
+                    $childItems = $null
                     $treeKeys = @()
-                    if ($rootItem) { $treeKeys += $rootItem }
-                    $treeKeys += $childItems
-                    foreach ($tk in $treeKeys) {
-                        if (-not $tk) { continue }
-                        $relKey = $tk.Name -replace '^HKEY_LOCAL_MACHINE\\', ''
-                        if ($relKey -and -not $subTreeRelKeys.Contains($relKey)) {
-                            $subTreeRelKeys.Add($relKey)
+                    try {
+                        $rootItem = Get-Item -Path $psTreePath -ErrorAction SilentlyContinue
+                        $childItems = @(Get-ChildItem -Path $psTreePath -Recurse -ErrorAction SilentlyContinue | Where-Object { $_ })
+                        if ($rootItem) { $treeKeys += $rootItem }
+                        $treeKeys += $childItems
+                        foreach ($tk in $treeKeys) {
+                            if (-not $tk) { continue }
+                            $relKey = $tk.Name -replace '^HKEY_LOCAL_MACHINE\\', ''
+                            if ($relKey -and -not $subTreeRelKeys.Contains($relKey)) {
+                                $subTreeRelKeys.Add($relKey)
+                            }
+                            $tid = $tk.GetValue("Id")
+                            if ($tid -and ([string]$tid -match '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$')) {
+                                [void]$taskIdsToDelete.Add([string]$tid)
+                            }
                         }
-                        $tid = $tk.GetValue("Id")
-                        if ($tid -and ([string]$tid -match '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$')) {
-                            [void]$taskIdsToDelete.Add([string]$tid)
+                    }
+                    finally {
+                        foreach ($tk in $treeKeys) {
+                            if ($tk -and ($tk -is [Microsoft.Win32.RegistryKey])) { $tk.Close(); $tk.Dispose() }
                         }
+                        $tk = $null; $rootItem = $null; $childItems = $null; $treeKeys = $null
                     }
                 }
             }
@@ -1560,16 +1584,10 @@ if ($buildNumber -ge 22000) {
             }
 
             foreach ($tid in $taskIdsToDelete) {
-                $taskKeyPath = "HKLM\$taskCacheTasksRel\$tid"
-                if (Test-Path -Path "Registry::$taskKeyPath") {
-                    reg delete "$taskKeyPath" /f 2>&1 | Write-Log
-                }
+                reg delete "HKLM\$taskCacheTasksRel\$tid" /f 2>&1 | Write-Log
             }
             foreach ($relPath in $aiTaskTreeRelPaths) {
-                $regTreeKey = "HKLM\$taskCacheTreeRel\$relPath"
-                if (Test-Path -Path "Registry::$regTreeKey") {
-                    reg delete "$regTreeKey" /f 2>&1 | Write-Log
-                }
+                reg delete "HKLM\$taskCacheTreeRel\$relPath" /f 2>&1 | Write-Log
                 $taskFilePath = Join-Path -Path $installMountDir -ChildPath "Windows\System32\Tasks\$relPath"
                 if (Test-Path -Path $taskFilePath) {
                     Set-OwnAndRemove -Path $taskFilePath | Out-Null
@@ -2008,6 +2026,8 @@ if ($buildNumber -ge 22000) {
 
 Write-Host ("`n[INFO] Unloading Registry...") -ForegroundColor Cyan
 Write-Log -msg "Unloading registry"
+[GC]::Collect()
+[GC]::WaitForPendingFinalizers()
 reg unload HKLM\zCOMPONENTS 2>&1 | Write-Log
 reg unload HKLM\zDEFAULT 2>&1 | Write-Log
 reg unload HKLM\zNTUSER 2>&1 | Write-Log
@@ -2138,7 +2158,10 @@ Invoke-DismFailsafe {
 Write-Host ("`n[INFO] Unmounting and Exporting image...") -ForegroundColor Cyan
 Write-Log -msg "Unmounting image"
 try {
-    Invoke-DismFailsafe {Dismount-WindowsImage -Path $installMountDir -Save} {dism /unmount-image /mountdir:$installMountDir /commit}
+    Invoke-DismFailsafe { Dismount-WindowsImage -Path $installMountDir -Save -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$installMountDir" /commit }
+    if (Test-Path -Path (Join-Path $installMountDir "Windows")) {
+        throw "Image is still mounted at $installMountDir"
+    }
     Write-Log -msg "Image unmounted successfully"
 }
 catch {
@@ -2194,16 +2217,16 @@ else {
 }
 
 if ($exportSuccess) {
-    Remove-Item -Path "$destinationPath\sources\install.wim" -Force
-    Move-Item -Path $tempWimPath -Destination "$destinationPath\sources\install.wim" -Force
-
-    if (-not (Test-Path "$destinationPath\sources\install.wim")) {
-        Write-Host "Error: Unable to create the WIM file. Check logs for details." -ForegroundColor Red
-        Write-Log -msg "Final install.wim missing"
+    try {
+        Remove-Item -Path "$destinationPath\sources\install.wim" -Force -ErrorAction Stop
+        Move-Item -Path $tempWimPath -Destination "$destinationPath\sources\install.wim" -Force -ErrorAction Stop
+        Write-Log -msg "WIM file successfully replaced"
+    }
+    catch {
+        Write-Host "Error: Unable to replace install.wim. Check logs for details." -ForegroundColor Red
+        Write-Log -msg "Failed to replace install.wim: $_"
         Pause
         Exit
-    } else {
-        Write-Log -msg "WIM file successfully replaced"
     }
 } else {
     Write-Host "Error: Unable to export modified WIM file. Check logs for details." -ForegroundColor Red

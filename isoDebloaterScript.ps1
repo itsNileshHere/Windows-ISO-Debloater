@@ -65,6 +65,15 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     Exit
 }
 Clear-Host
+try { & chcp.com 65001 >$null 2>&1 } catch {}
+try {
+    [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {}
+$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
+$PSDefaultParameterValues['*:Encoding'] = 'utf8'
+
 $asciiArt = @"
  _       ___           __                      _________ ____     ____       __    __            __
 | |     / (_)___  ____/ /___ _      _______   /  _/ ___// __ \   / __ \___  / /_  / /___  ____ _/ /____  _____
@@ -75,25 +84,14 @@ $asciiArt = @"
 "@
 
 Write-Host $asciiArt -ForegroundColor Cyan
-Start-Sleep -Milliseconds 1000
 Write-Host "Starting Windows ISO Debloater Script..." -ForegroundColor Green
-Start-Sleep -Milliseconds 800
-Write-Host "`n*Important Notes: " -ForegroundColor Yellow
-Write-Host "  1. Some prompts will appear during the process."
-Write-Host "  2. Administrative privileges are required to run this script."
-Write-Host "  3. Review the script beforehand to understand its actions."
-Write-Host "  4. To whitelist a package, open the script and comment out the corresponding Packagename."
-Write-Host "  5. Select the ISO to proceed."
-Start-Sleep -Milliseconds 800
-
-try { & chcp.com 65001 >$null 2>&1 } catch {}
-try {
-    [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    $OutputEncoding = [System.Text.Encoding]::UTF8
-} catch {}
-$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
-$PSDefaultParameterValues['*:Encoding'] = 'utf8'
+$bullet = [char]0x2022
+Write-Host "`nImportant Notes:" -ForegroundColor Yellow
+Write-Host "  $bullet " -ForegroundColor DarkCyan -NoNewline; Write-Host " Some prompts will appear during the process." -ForegroundColor Gray
+Write-Host "  $bullet " -ForegroundColor DarkCyan -NoNewline; Write-Host " Administrative privileges are required to run this script." -ForegroundColor Gray
+Write-Host "  $bullet " -ForegroundColor DarkCyan -NoNewline; Write-Host " Review the script beforehand to understand its actions." -ForegroundColor Gray
+Write-Host "  $bullet " -ForegroundColor DarkCyan -NoNewline; Write-Host " To whitelist a package, open the script and comment out the corresponding Packagename." -ForegroundColor Gray
+Write-Host "  $bullet " -ForegroundColor DarkCyan -NoNewline; Write-Host " Select the ISO to proceed." -ForegroundColor Gray
 $scriptDirectory = "$PSScriptRoot"
 $logFilePath = Join-Path -Path $scriptDirectory -ChildPath 'script_log.txt'         # Log File Path
 $transcript = "$env:TEMP\transcript_$(Get-Random).txt"                              # Start Transcript
@@ -152,24 +150,53 @@ function Invoke-DismFailsafe {
     }
 }
 
+# Minimal modern CLI output helper
+$script:uiInteractive = $true
+try { $script:uiInteractive = -not [Console]::IsOutputRedirected } catch { $script:uiInteractive = $false }
+$script:barFull = [char]0x2588
+$script:barEmpty = [char]0x2591
+$script:uiGlyphs = @{
+    ok = @{ Char = [string][char]0x2713; Color = 'Green' }
+    fail = @{ Char = [string][char]0x2717; Color = 'Red' }
+    warn = @{ Char = '!'; Color = 'Yellow' }
+    skip = @{ Char = [string][char]0x00B7; Color = 'DarkGray' }
+    step = @{ Char = [string][char]0x203A; Color = 'Cyan' }
+    '?' = @{ Char = '?'; Color = 'Yellow' }
+    '..' = @{ Char = [string][char]0x00BB; Color = 'DarkGray' }
+    info = @{ Char = [string][char]0x2022; Color = 'DarkCyan' }
+}
+
+function Write-Status {
+    param([string]$Tag, [string]$Text, [string]$Color = 'Gray', [switch]$NoNewline)
+    $glyph = if ($script:uiGlyphs.ContainsKey($Tag)) { $script:uiGlyphs[$Tag] } else { $script:uiGlyphs['info'] }
+    if ($Tag -eq '?') {
+        try { if (-not [Console]::IsInputRedirected) { $Host.UI.RawUI.FlushInputBuffer() } } catch {}
+        $Color = 'White'
+    }
+    elseif ($Tag -eq 'step') { Write-Host "" }
+    Write-Host ("  {0}  " -f $glyph.Char) -ForegroundColor $glyph.Color -NoNewline
+    Write-Host $Text -ForegroundColor $Color -NoNewline:$NoNewline
+}
+
 # Confirmation Function
 function Get-Confirmation {
     param([string]$Question, [bool]$DefaultValue = $true, [string]$Description = "")
     $defaultText = if ($DefaultValue) { "Y" } else { "N" }
     $optionsText = if ($DefaultValue) { "Y/n" } else { "y/N" }
+    $cursor = [char]0x203A
     do {
-        Write-Host "$Question" -ForegroundColor Cyan -NoNewline
-        if ($Description) { Write-Host " - $Description" -ForegroundColor DarkGray -NoNewline }
-        Write-Host " ($optionsText): " -ForegroundColor White -NoNewline
+        Write-Status '?' $Question -NoNewline
+        if ($Description) { Write-Host "  - $Description" -ForegroundColor DarkGray -NoNewline }
+        Write-Host "  [$optionsText] $cursor " -ForegroundColor Yellow -NoNewline
         $answer = Read-Host
         if ([string]::IsNullOrWhiteSpace($answer)) {
-            Write-Host "Using default: $defaultText" -ForegroundColor Yellow
+            Write-Status 'skip' "Using default: $defaultText" -Color DarkGray
             return $DefaultValue
         }
         $answer = $answer.ToUpper()
         if ($answer -eq 'Y') { return $true }
         if ($answer -eq 'N') { return $false }
-        Write-Warning "Invalid input. Enter 'Y' for Yes, 'N' for No, or Enter for default ($defaultText)."
+        Write-Status 'warn' "Please enter 'Y', 'N', or press Enter for default ($defaultText)." -Color Yellow
     } while ($true)
 }
 
@@ -216,7 +243,7 @@ function Remove-TempFiles {
     Stop-Transcript 2>&1 | Write-Log
     if ($transcript -and (Test-Path $transcript)) {
         $content = Get-Content $transcript | Where-Object { $_ -notmatch "^(Windows PowerShell transcript|Start time:|Username:|RunAs User:|Configuration|Host Application:|Process ID:|PS[A-Z]|BuildVersion:|CLRVersion:|WSManStackVersion:|SerializationVersion:|Transcript started|PS C:\\|^\*{10,}|End time:)" -and $_.Trim() }
-        Add-Content $logFilePath -Value ("`n" + "="*50 + "`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" + "`n" + "="*50 + "`n" + ($content -join "`n"))
+        Add-Content $logFilePath -Value ("`nTerminal Snapshot - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`n" + ($content -join "`n"))
         Remove-Item $transcript -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
     }
 }
@@ -352,22 +379,23 @@ function Test-InternetConnection {
             }
             $client.Close()
         } catch {}
-        Write-Host "Internet connection not available, Trying in $retryDelay seconds..."
+        Write-Status 'warn' "No internet connection, retrying in ${retryDelay}s..." -Color DarkGray
         Start-Sleep -Seconds $retryDelay
     }
-    Write-Host "`nInternet connection not available after $maxAttempts attempts." -ForegroundColor Red
-    Write-Host "A working internet connection is required to download oscdimg.exe."
-    Write-Host "Check your connection and try again."
+    Write-Status 'fail' "No internet connection after $maxAttempts attempts." -Color Red
+    Write-Status 'info' "Check your connection and try again." -Color DarkGray
 
     while ($true) {
-        $internetChoice = Read-Host -Prompt "`nPress 't' to try again or 'q' to quit"
+        Write-Host ""
+        Write-Status '?' "Press 't' to try again or 'q' to quit: " -NoNewline
+        $internetChoice = Read-Host
         switch ($internetChoice.ToLower()) {
             't' { return Test-InternetConnection @PSBoundParameters }
             'q' {
                 Remove-TempFiles
                 Exit
             }
-            default { Write-Host "Invalid input. Enter 't' or 'q'." }
+            default { Write-Status 'warn' "Enter 't' or 'q'." -Color Yellow }
         }
     }
 }
@@ -712,13 +740,14 @@ function Select-ISOFile {
 if ($isoPath) {$isoFilePath = $isoPath}     # If ISO path is provided as parameter
 else {$isoFilePath = Select-ISOFile}        # Prompt user to select ISO file
 if ($null -eq $isoFilePath) {
-    Write-Host "No file selected. Exiting Script" -ForegroundColor Red
+    Write-Status 'fail' "No ISO file selected. Exiting." -Color Red
     Write-Log -msg "No file selected"
     Pause
     Exit
 }
 
-Write-Host "`nSelected ISO file: " -NoNewline -ForegroundColor Cyan; Write-Host "$isoFilePath"
+Write-Status 'step' "Source ISO" -Color White
+Write-Status 'info' "$isoFilePath"
 Write-Log -msg "ISO Path: $isoFilePath"
 
 # Mounting ISO File
@@ -730,7 +759,7 @@ if ($mountResult) {
     }
 }
 else {
-    Write-Host "Failed to mount the ISO file." -ForegroundColor Red
+    Write-Status 'fail' "Failed to mount ISO file." -Color Red
     Write-Log -msg "Failed to mount the ISO file."
     Pause
     Exit
@@ -743,7 +772,7 @@ $installMountDir = "$env:SystemDrive\WIDTemp\mountdir\installWIM"   # Mount Dire
 # Clean previous mounts and temp directory to avoid stale file pollution
 Invoke-DismFailsafe { Clear-WindowsCorruptMountPoint } { & dism.exe /Cleanup-Mountpoints }
 if (Test-Path $destinationPath) {
-    Write-Host "Cleaning up previous temporary files..." -ForegroundColor DarkGray
+    Write-Status 'info' "Cleaning previous temp files..." -Color DarkGray
     Write-Log -msg "Cleaning existing destination directory: $destinationPath"
     Remove-Item -Path $destinationPath -Recurse -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
 }
@@ -752,7 +781,8 @@ if (Test-Path $installMountDir) {
 }
 
 # Copy Files
-Write-Host "`nCopying files from " -NoNewline; Write-Host "`"$sourceDrive`"" -ForegroundColor Yellow -NoNewline; Write-Host " to " -NoNewline; Write-Host "`"$destinationPath`"" -ForegroundColor Yellow; Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
+Write-Status 'info' "Copying $sourceDrive -> $destinationPath" -Color DarkGray
+Write-Log -msg "Copying files from $sourceDrive to $destinationPath"
 try {
     if (-not (Test-Path $destinationPath)) { New-Item -ItemType Directory -Path $destinationPath -Force -EA Stop | Out-Null }
     Write-Log -msg "Starting file copy operation..."
@@ -762,7 +792,7 @@ try {
     $robocopyExitCode = $LASTEXITCODE
     $robocopyOutput | Write-Log
     if ($robocopyExitCode -le 7) {
-        Write-Host "Copy completed successfully." -ForegroundColor Green
+        Write-Status 'ok' "ISO files copied" -Color Green
         Write-Log -msg "Copy completed (Exit: $robocopyExitCode)"
         Write-Log -msg "Removing read-only attributes..."
         Get-ChildItem -Path $destinationPath -Recurse | ForEach-Object { $_.Attributes = $_.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly) } | Out-Null
@@ -780,23 +810,22 @@ New-Item -ItemType Directory -Path $installMountDir 2>&1 | Write-Log
 
 # Handling install.wim and install.esd
 if (-not (Test-Path $installWimPath)) {
-    Write-Host "`ninstall.wim not found. Searching for install.esd..."
+    Write-Status 'info' "install.wim not found; checking for install.esd..." -Color DarkGray
     if (Test-Path $installEsdPath) {
-        Write-Host "`ninstall.esd found at " -NoNewline -ForegroundColor Cyan; Write-Host "$installEsdPath"
+        Write-Status 'step' "Select edition (install.esd)" -Color White
         Write-Log -msg "install.esd found. Converting..."
-        Write-Host "Details for image: " -NoNewline -ForegroundColor Cyan; Write-Host "$installEsdPath"
         try {
             # Get image info from install.esd
             $esdInfo = Get-ImageIndex -ImagePath $installEsdPath
             if (-not $esdInfo) {
-                Write-Host "Error: Could not retrieve image info from WIM file" -ForegroundColor Red
+                Write-Status 'fail' "Could not read image info from install.esd" -Color Red
                 Remove-TempFiles
                 Pause
                 Exit
             }
             # Print image details from install.esd
             foreach ($image in $esdInfo) {
-                Write-Host "$($image.Index). $($image.ImageName)"
+                Write-Host ("    {0,2}. {1}" -f $image.Index, $image.ImageName)
             }
             # If winEdition is specified, find the index; else prompt user
             if ($winEdition) {
@@ -804,11 +833,15 @@ if (-not (Test-Path $installWimPath)) {
                 if ($matchedImage) { $sourceIndex = $matchedImage.Index }
                 else { $sourceIndex = 1 }
             }
-            else { $sourceIndex = Read-Host -Prompt "`nEnter the index to convert and mount" }
+            else {
+                Write-Host ""
+                Write-Status '?' "Enter the index to convert and mount: " -NoNewline
+                $sourceIndex = Read-Host
+            }
             # Check if the index is valid, print selected "ImageIndex - ImageName"
             $selectedImage = $esdInfo | Where-Object { $_.Index -eq [int]$sourceIndex }
             if ($selectedImage) {
-                Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
+                Write-Status 'info' "Converting and mounting #$sourceIndex $($selectedImage.ImageName)..." -Color DarkGray
                 Write-Log -msg "Converting and Mounting image: $sourceIndex. $($selectedImage.ImageName)"
             }
 
@@ -830,34 +863,34 @@ if (-not (Test-Path $installWimPath)) {
             $sourceIndex = 1  # After conversion, the new WIM will have only one image
         }
         catch {
-            Write-Host "Failed to convert or mount the ESD image: $_" -ForegroundColor Red
+            Write-Status 'fail' "Failed to convert or mount ESD: $_" -Color Red
             Write-Log -msg "Failed to mount image: $_"
             Pause
             Exit
         }
     }
     else {
-        Write-Host "Neither install.wim nor install.esd found. Make sure to mount the correct ISO" -ForegroundColor Red
+        Write-Status 'fail' "Neither install.wim nor install.esd found." -Color Red
         Write-Log -msg "Neither install.wim nor install.esd found"
         Pause
         Exit
     }
 }
 else {
-    Write-Host "`nDetails for image: " -NoNewline -ForegroundColor Cyan; Write-Host "$installWimPath"
+    Write-Status 'step' "Select edition (install.wim)" -Color White
     Write-Log -msg "Getting image info"
     try {
         # Get image info from install.wim
         $wimInfo = Get-ImageIndex -ImagePath $installWimPath
         if (-not $wimInfo) {
-            Write-Host "Error: Could not retrieve image info from WIM file" -ForegroundColor Red
+            Write-Status 'fail' "Could not read image info from install.wim" -Color Red
             Remove-TempFiles
             Pause
             Exit
         }
         # Print image details from install.wim
         foreach ($image in $wimInfo) {
-            Write-Host "$($image.Index). $($image.ImageName)"
+            Write-Host ("    {0,2}. {1}" -f $image.Index, $image.ImageName)
         }
         # If winEdition is specified, find the index; else prompt user
         if ($winEdition) {
@@ -865,18 +898,22 @@ else {
             if ($matchedImage) { $sourceIndex = $matchedImage.Index }
             else { $sourceIndex = 1 }
         }
-        else { $sourceIndex = Read-Host -Prompt "`nEnter the index to mount" }
+        else {
+            Write-Host ""
+            Write-Status '?' "Enter the index to mount: " -NoNewline
+            $sourceIndex = Read-Host
+        }
         # Check if the index is valid, print selected "ImageIndex - ImageName"
         $selectedImage = $wimInfo | Where-Object { $_.Index -eq [int]$sourceIndex }
         if ($selectedImage) {
-            Write-Host "`nMounting image: " -NoNewline -ForegroundColor Cyan; Write-Host "$sourceIndex. $($selectedImage.ImageName)"
+            Write-Status 'info' "Mounting #$sourceIndex $($selectedImage.ImageName)..." -Color DarkGray
             Write-Log -msg "Mounting image: $sourceIndex. $($selectedImage.ImageName)"
         }
 
         Invoke-DismFailsafe {Mount-WindowsImage -ImagePath $installWimPath -Index $sourceIndex -Path $installMountDir} {dism /mount-image /imagefile:$installWimPath /index:$sourceIndex /mountdir:$installMountDir}
     }
     catch {
-        Write-Host "Failed to mount the image: $_" -ForegroundColor Red
+        Write-Status 'fail' "Failed to mount image: $_" -Color Red
         Write-Log -msg "Failed to mount image: $_"
         Pause
         Exit
@@ -885,7 +922,7 @@ else {
 
 # Check if wim-mount was successful
 if (-not (Test-Path "$installMountDir\Windows")) {
-    Write-Host "Error while mounting image. Try again." -ForegroundColor Red
+    Write-Status 'fail' "Image mount verification failed." -Color Red
     Write-Log -msg "Mounted image not found. Exiting"
     Remove-TempFiles
     Pause
@@ -895,13 +932,14 @@ if (-not (Test-Path "$installMountDir\Windows")) {
 # Resolve Image Info
 $WimDetails = Get-WimDetails -ImagePath $installWimPath -ImageIndex ([int]$sourceIndex) -MountPath $installMountDir
 if (-not $WimDetails -or -not $WimDetails.BuildNumber -or -not $WimDetails.Language) {
-    Write-Host "Error: Could not retrieve WIM information from mounted path" -ForegroundColor Red
+    Write-Status 'fail' "Could not read build/language from mounted image." -Color Red
     Remove-TempFiles
     Pause
     Exit
 }
 $langCode = $WimDetails.Language; Write-Log -msg "Detected Language: $langCode"
 $buildNumber = [int]$WimDetails.BuildNumber; Write-Log -msg "Detected Build Number: $buildNumber"
+Write-Status 'ok' "Mounted build $buildNumber ($langCode)" -Color Green
 
 Write-Host
 $DoAppxRemove = Get-ParameterValue -ParameterValue $AppxRemove -DefaultValue $true -Question "Remove unnecessary packages?" -Description "Recommended: Removes bloatware apps"
@@ -939,7 +977,7 @@ if ($hasBootIndex2 -and ($DoTPMBypass -or $needClassicSetup)) {
     $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
     $bootScratchDir = "$env:SystemDrive\WIDTemp\boot_scratch"
     $bootDismLog = "$env:SystemDrive\WIDTemp\boot_dism.log"
-    Write-Host ("`n[INFO] Starting boot.wim servicing in background...") -ForegroundColor Cyan
+    Write-Status 'info' "Starting boot.wim servicing in background..." -Color DarkGray
     Write-Log -msg "Starting parallel boot.wim job (TPMBypass=$DoTPMBypass, ClassicSetup=$needClassicSetup, Build=$bootBuild)"
     $script:bootJob = Start-Job -ArgumentList $bootWimPath, $bootMountDir, $bootScratchDir, $bootDismLog, $DoTPMBypass, $needClassicSetup, $bootBuild, $useDISM -ScriptBlock {
         param($wimPath, $mountDir, $scratchDir, $dismLog, $doTpm, $doClassic, $bBuild, $forceDism)
@@ -1196,7 +1234,33 @@ function Invoke-DismBatchRemove {
             $dismArgs = @("/image:$MountPath", $removeVerb) + @($batch | ForEach-Object { "$nameFlag$_" })
             if (-not $isCapability) { $dismArgs += '/NoRestart' }
             $dismArgs += '/english'
-            & dism.exe @dismArgs 2>&1 | Write-Log
+            $progressLabel = "$PackageType ($($batch.Count) items)"
+            $maxLabelLen = $progressLabel.Length
+            $lastPct = -1
+            $printedProgress = $false
+            if (-not $script:uiInteractive) { Write-Status '..' "Removing $progressLabel..." -Color DarkGray }
+            & dism.exe @dismArgs 2>&1 | ForEach-Object {
+                $line = "$_"
+                if ($script:uiInteractive) {
+                    if ($line -match 'Processing\s+(\d+)\s+of\s+(\d+)') {
+                        $progressLabel = "$PackageType [$($matches[1])/$($matches[2])]"
+                        if ($progressLabel.Length -gt $maxLabelLen) { $maxLabelLen = $progressLabel.Length }
+                        $lastPct = -1
+                    }
+                    elseif ($line -match '(\d+(?:\.\d+)?)%') {
+                        $pct = [Math]::Min(100, [int][Math]::Floor([double]$matches[1]))
+                        if ($pct -ne $lastPct) {
+                            $lastPct = $pct
+                            $printedProgress = $true
+                            $filled = [int][Math]::Round(($pct / 100) * 16)
+                            $bar = ([string]$script:barFull * $filled) + ([string]$script:barEmpty * (16 - $filled))
+                            Write-Host ("`r  {0}  {1}  {2}  {3,3}%   " -f [char]0x00BB, $progressLabel, $bar, $pct) -ForegroundColor Cyan -NoNewline
+                        }
+                    }
+                }
+                $line | Write-Log
+            }
+            if ($script:uiInteractive -and $printedProgress) { Write-Host ("`r" + (' ' * ($maxLabelLen + 34)) + "`r") -NoNewline }
             if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
                 $batchSucceeded = $true
                 foreach ($itemName in $batch) { $results[$itemName] = $true }
@@ -1233,7 +1297,7 @@ function Invoke-DismBatchRemove {
 function Remove-Packages {
     param( [string[]]$Patterns, [string]$SectionTitle, [string]$PackageType, [string]$MountPath, [int]$StartIndex = 1, [int]$TotalCount, [int]$StatusColumn )
 
-    if ($SectionTitle) { Write-Host "`n$SectionTitle" -ForegroundColor Cyan; Write-Log -msg $SectionTitle }
+    if ($SectionTitle) { Write-Status 'step' $SectionTitle.TrimEnd(':') -Color White; Write-Log -msg $SectionTitle }
 
     $inventory = @()
     try {
@@ -1260,9 +1324,19 @@ function Remove-Packages {
 
     $results = New-Object 'System.Collections.Hashtable' ([System.StringComparer]::OrdinalIgnoreCase)
     if ($uniqueMatches.Count -gt 0) {
-        Write-Host ("  Removing $($uniqueMatches.Count) matched $PackageType item(s)...") -ForegroundColor DarkGray
         if ($PackageType -eq 'AppX') {
+            $idx = 0
+            $total = $uniqueMatches.Count
+            if (-not $script:uiInteractive) { Write-Status '..' "Removing $total AppX item(s)..." -Color DarkGray }
             foreach ($appName in $uniqueMatches) {
+                $idx++
+                if ($script:uiInteractive) {
+                    $filled = [int][Math]::Round(($idx / $total) * 16)
+                    $bar = ([string]$script:barFull * $filled) + ([string]$script:barEmpty * (16 - $filled))
+                    $shortName = ($appName -split '_')[0]
+                    if ($shortName.Length -gt 32) { $shortName = $shortName.Substring(0, 29) + '...' }
+                    Write-Host ("`r  {0}  AppX  {1}  [{2}/{3}] {4,-32}" -f [char]0x00BB, $bar, $idx, $total, $shortName) -ForegroundColor Cyan -NoNewline
+                }
                 $script:pkgRemoveExit = 0
                 try {
                     Invoke-DismFailsafe { Remove-ProvisionedAppxPackage -Path $MountPath -PackageName $appName -ErrorAction Stop } { & dism.exe "/image:$MountPath" /Remove-ProvisionedAppxPackage "/PackageName:$appName" /english; $script:pkgRemoveExit = $LASTEXITCODE }
@@ -1275,6 +1349,7 @@ function Remove-Packages {
                     Write-Log -msg "Removing AppX package $appName failed: $_"
                 }
             }
+            if ($script:uiInteractive) { Write-Host ("`r" + (' ' * 76) + "`r") -NoNewline }
         }
         else {
             Write-Log -msg "Batch removing $($uniqueMatches.Count) $PackageType item(s)"
@@ -1284,16 +1359,14 @@ function Remove-Packages {
 
     for ($i = 0; $i -lt $Patterns.Count; $i++) {
         $displayName = $Patterns[$i].TrimEnd('*')
-        $label = "  [{0}/{1}] {2}" -f ($StartIndex + $i), $TotalCount, $displayName
         $removedCount = 0
         $failedCount = 0
         foreach ($itemName in @($matchesByPattern[$i])) {
             if ($results[$itemName]) { $removedCount++ } else { $failedCount++ }
         }
-        $spaces = ' ' * [Math]::Max(1, $StatusColumn - $label.Length)
-        if ($removedCount -gt 0) { Write-Host "$label$spaces[REMOVED]" -ForegroundColor Green }
-        elseif ($failedCount -gt 0) { Write-Host "$label$spaces[FAILED]" -ForegroundColor Red }
-        else { Write-Host "$label$spaces[NOT FOUND]" -ForegroundColor Yellow }
+        if ($removedCount -gt 0) { Write-Status 'ok' $displayName -Color Gray }
+        elseif ($failedCount -gt 0) { Write-Status 'fail' "$displayName  (failed)" -Color Red }
+        else { Write-Status 'skip' $displayName -Color DarkGray }
     }
 }
 
@@ -1341,7 +1414,7 @@ Enable-Privilege SeTakeOwnershipPrivilege | Out-Null
 
 # Remove OneDrive
 if ($DoOnedriveRemove) {
-    Write-Host ("`n[INFO] Removing OneDrive...") -ForegroundColor Cyan
+    Write-Status 'step' "OneDrive" -Color White
     Write-Log -msg "Defining OneDrive Setup file paths"
     # $oneDriveSetupPath1 = Join-Path -Path $installMountDir -ChildPath 'Windows\System32\OneDriveSetup.exe'
     $oneDriveSetupPath2 = Join-Path -Path $installMountDir -ChildPath 'Windows\SysWOW64\OneDriveSetup.exe'
@@ -1356,7 +1429,7 @@ if ($DoOnedriveRemove) {
     # $oneDriveSetupPath4 | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
     Set-OwnAndRemove -Path $oneDriveShortcut | Out-Null
 
-    Write-Host ("[OK] OneDrive Removed") -ForegroundColor Green
+    Write-Status 'ok' "OneDrive removed" -Color Gray
     Write-Log -msg "OneDrive removed successfully"
 } else {
     Write-Log -msg "OneDrive removal skipped"
@@ -1364,11 +1437,11 @@ if ($DoOnedriveRemove) {
 
 # Remove EDGE
 if ($DoEDGERemove) {
-    Write-Host ("`n[INFO] Removing EDGE...") -ForegroundColor Cyan
+    Write-Status 'step' "Microsoft Edge" -Color White
     Write-Log -msg "Removing EDGE"
 
     # Remove Edge using DISM
-    Write-Host "  - Executing DISM - Remove-Edge..." -ForegroundColor DarkGray
+    Write-Status '..' "Running DISM /Remove-Edge..." -Color DarkGray
     Write-Log -msg "Executing DISM - Remove-Edge"
     dism /image:"$installMountDir" /Remove-Edge 2>&1 | Write-Log
 
@@ -1402,7 +1475,7 @@ if ($DoEDGERemove) {
     }
 
     # Modifying reg keys
-    Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
+    Write-Status '..' "Applying Edge registry tweaks..." -Color DarkGray
     Write-Log -msg "Registry tweaks for EDGE"
     try {
         reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
@@ -1460,7 +1533,7 @@ if ($DoEDGERemove) {
     }
 
     # Remove EDGE files
-    Write-Host "  - Cleaning up shortcuts..." -ForegroundColor DarkGray
+    Write-Status '..' "Removing Edge files and tasks..." -Color DarkGray
     Write-Log -msg "Removing EDGE related files"
     @(
         "$installMountDir\Program Files\Microsoft\Edge",
@@ -1487,7 +1560,7 @@ if ($DoEDGERemove) {
         Get-ChildItem -Path "$installMountDir\Windows\SystemApps\Microsoft.MicrosoftEdge*" | Where-Object { $_ } | ForEach-Object { Set-OwnAndRemove -Path $_ } 2>&1 | Write-Log
     }
 
-    Write-Host ("[OK] EDGE has been removed") -ForegroundColor Green
+    Write-Status 'ok' "Edge removed" -Color Gray
     Write-Log -msg "Microsoft Edge removal completed"
 } else {
     Write-Log -msg "Edge removal cancelled"
@@ -1496,7 +1569,7 @@ if ($DoEDGERemove) {
 # Remove AI components
 if ($buildNumber -ge 22000) {
     if ($DoAIRemove) {
-        Write-Host ("`n[INFO] Removing AI components...") -ForegroundColor Cyan
+        Write-Status 'step' "AI Components" -Color White
         Write-Log -msg "Removing AI components"
 
         # Remove AI Packages
@@ -1555,7 +1628,7 @@ if ($buildNumber -ge 22000) {
             "WindowsWorkload.ImageSegmentation*",
             "WindowsWorkload.Parallax*"
         )
-        Write-Host "  - Removing Provisioned AI packages..." -ForegroundColor DarkGray
+        Write-Status '..' "Removing provisioned AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing Provisioned AI packages"
         try {
             $allProvisionedAi = @(Get-ProvisionedAppxPackage -Path $installMountDir -ErrorAction Stop)
@@ -1574,7 +1647,7 @@ if ($buildNumber -ge 22000) {
         }
 
         # Removing hidden CBS packages
-        Write-Host "  - Removing hidden AI packages..." -ForegroundColor DarkGray
+        Write-Status '..' "Removing hidden CBS AI packages..." -ForegroundColor DarkGray
         Write-Log -msg "Removing hidden CBS AI packages"
         try {
             reg load HKLM\zCBS_SOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
@@ -1618,7 +1691,7 @@ if ($buildNumber -ge 22000) {
         finally { reg unload HKLM\zCBS_SOFTWARE 2>&1 | Out-Null }   # If try block fails
 
         # Modifying reg keys
-        Write-Host "  - Tweaking registry..." -ForegroundColor DarkGray
+        Write-Status '..' "Applying AI registry policies..." -ForegroundColor DarkGray
         Write-Log -msg "Registry tweaks for RemoveAI"
         try {
             reg load HKLM\zSOFTWARE "$installMountDir\Windows\System32\config\SOFTWARE" 2>&1 | Write-Log
@@ -1857,7 +1930,7 @@ if ($buildNumber -ge 22000) {
             reg unload HKLM\zSYSTEM 2>&1 | Write-Log
             reg unload HKLM\zNTUSER 2>&1 | Write-Log
         }
-        Write-Host ("[OK] AI Components removed") -ForegroundColor Green
+        Write-Status 'ok' "AI components removed" -Color Gray
         Write-Log -msg "AI Components removal completed"
     } else {
         Write-Log -msg "AI Components removal skipped"
@@ -1865,7 +1938,7 @@ if ($buildNumber -ge 22000) {
 }
 
 # Registry Tweaks
-Write-Host ("`n[INFO] Loading Registry...") -ForegroundColor Cyan
+Write-Status 'step' "Registry Tweaks" -Color White
 Write-Log -msg "Loading registry"
 reg load HKLM\zCOMPONENTS "$installMountDir\Windows\System32\config\COMPONENTS" 2>&1 | Write-Log
 reg load HKLM\zDEFAULT "$installMountDir\Windows\System32\config\default" 2>&1 | Write-Log
@@ -1876,14 +1949,9 @@ reg load HKLM\zSYSTEM "$installMountDir\Windows\System32\config\SYSTEM" 2>&1 | W
 # Setting Permissions
 Set-Ownership -Registry @("zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows", "zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\WindowsAI", "zSOFTWARE\Microsoft\WindowsRuntime\Server\Windows.Gaming.GameBar.Internal.PresenceWriterServer") | Out-Null
 
-Write-Host ("[OK] Registry loaded") -ForegroundColor Green
-
-# Modify registry settings
-Write-Host ("`n[INFO] Performing Registry Tweaks...") -ForegroundColor Cyan
 Write-Log -msg "Performing Registry Tweaks"
 
 # Disable Sponsored Apps
-Write-Host -NoNewline ("  Disabling Sponsored Apps".PadRight($statusColumn))
 Write-Log -msg "Disabling Sponsored Apps"
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "OemPreInstalledAppsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "PreInstalledAppsEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1907,10 +1975,9 @@ reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryM
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v "SubscribedContent-353698Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\Subscriptions" /f 2>&1 | Write-Log
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SuggestedApps" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Sponsored apps disabled" -Color Gray
 
 # Disable Telemetry
-Write-Host -NoNewline ("  Disabling Telemetry".PadRight($statusColumn))
 Write-Log -msg "Disabling Telemetry"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" /v "AllowTelemetry" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Personalization\Settings" /v "AcceptedPrivacyPolicy" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1921,25 +1988,22 @@ reg add "HKLM\zNTUSER\Software\Microsoft\InputPersonalization" /v "RestrictImpli
 reg add "HKLM\zNTUSER\Software\Microsoft\InputPersonalization\TrainedDataStore" /v "HarvestContacts" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSYSTEM\ControlSet001\Services\dmwappushservice" /v "Start" /t REG_DWORD /d "4" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Telemetry disabled" -Color Gray
 
 # Disable Mouse Acceleration
-Write-Host -NoNewline ("  Disabling Mouse Acceleration".PadRight($statusColumn))
 Write-Log -msg "Disabling Mouse Acceleration"
 reg add "HKLM\zNTUSER\Control Panel\Mouse" /v "MouseSpeed" /t REG_SZ /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Control Panel\Mouse" /v "MouseThreshold1" /t REG_SZ /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Control Panel\Mouse" /v "MouseThreshold2" /t REG_SZ /d "0" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Mouse acceleration disabled" -Color Gray
 
 # Disable Meet Now icon
-Write-Host -NoNewline ("  Disabling Meet".PadRight($statusColumn))
 Write-Log -msg "Disabling Meet"
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "HideSCAMeetNow" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "AllowOnlineTips" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Meet Now disabled" -Color Gray
 
 # Disable Ads and Stuffs
-Write-Host -NoNewline ("  Disabling Ads and Stuffs".PadRight($statusColumn))
 Write-Log -msg "Disabling Ads and Stuffs"
 # Disable ad tailoring
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
@@ -1975,49 +2039,44 @@ reg add "HKLM\zSOFTWARE\Policies\Microsoft\MRT" /v "DontOfferThroughWUAU" /t REG
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Teams" /v "DisableInstallation" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 # Disable Outlook
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" /v "PreventRun" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Ads, feeds, and suggested toasts disabled" -Color Gray
 
 # Disable Bitlocker
-Write-Host -NoNewline ("  Disabling Bitlocker Encryption".PadRight($statusColumn))
 Write-Log -msg "Disabling Bitlocker Encryption"
 reg add "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" /v "PreventDeviceEncryption" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "BitLocker auto-encryption disabled" -Color Gray
 
 # Disable ACPI WPBT execution and Reserved Storage
-Write-Host -NoNewline ("  Disabling WPBT & Reserved Storage".PadRight($statusColumn))
 Write-Log -msg "Disabling WPBT execution and Reserved Storage"
 reg add "HKLM\zSYSTEM\ControlSet001\Control\Session Manager" /v "DisableWpbtExecution" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 # Set-WindowsReservedStorageState and dism /Set-ReservedStorageState are online-only; offline uses ReserveManager
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager" /v "ShippedWithReserves" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "WPBT and reserved storage disabled" -Color Gray
 
 # Disable OneDrive Stuffs
-Write-Host -NoNewline ("  Removing OneDrive Junks".PadRight($statusColumn))
 Write-Log -msg "Removing OneDrive Junks"
 reg delete "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Run" /v "OneDriveSetup" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableLibrariesDefaultSaveToOneDrive" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" /v "DisableFileSyncNGSC" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\OneDrive" /v "KFMBlockOptIn" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Microsoft.SkyDrive.Desktop" /v "Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "OneDrive policies applied" -Color Gray
 
 # Disable GameDVR
-Write-Host -NoNewline ("  Disabling GameDVR and Components".PadRight($statusColumn))
 Write-Log -msg "Disabling GameDVR and Components"
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v "AppCaptureEnabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\System\GameConfigStore" /v "GameDVR_Enabled" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\GameDVR" /v "AllowGameDVR" /t REG_DWORD /d 0 /f 2>&1 | Write-Log
 reg add "HKLM\zSYSTEM\ControlSet001\Services\BcastDVRUserService" /v "Start" /t REG_DWORD /d 4 /f 2>&1 | Write-Log
 reg add "HKLM\zSYSTEM\ControlSet001\Services\GameBarPresenceWriter" /v "Start" /t REG_DWORD /d 4 /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "GameDVR disabled" -Color Gray
 
 # Remove Gamebar Popup
 # Courtesy: https://pastebin.com/EAABLssA by aveyo
-Write-Host -NoNewline ("  Removing Gamebar Popup".PadRight($statusColumn))
 Write-Log -msg "Removing Gamebar Popup"
 reg add "HKLM\zNTUSER\Software\Microsoft\GameBar" /v "AutoGameModeEnabled" /t REG_DWORD /d 0 /f 2>&1 | Write-Log
 # Rest added as post install script. Somehow, implementing it directly on the image was causing corruption
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Game Bar popup tweaked" -Color Gray
 
 # # Configure GameBarFTServer (NA)
 # $packageKey = "HKLM\zSOFTWARE\Classes\PackagedCom\ClassIndex\{FD06603A-2BDF-4BB1-B7DF-5DC68F353601}"
@@ -2025,7 +2084,6 @@ Write-Host "[DONE]" -ForegroundColor Green
 # reg add "HKLM\zSOFTWARE\Classes\PackagedCom\Package\$app\Server\0" /v "Executable" /t REG_SZ /d "systray.exe" /f 2>&1 | Write-Log
 
 # Enabling Local Account Creation
-Write-Host -NoNewline ("  Tweaking OOBE Settings".PadRight($statusColumn))
 Write-Log -msg "Tweaking OOBE Settings"
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OOBE" /v "DisablePrivacyExperience" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v "BypassNRO" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
@@ -2036,13 +2094,12 @@ if (Test-Path -Path $autounattendXmlPath) {
     Write-Log -msg "Copying Autounattend.xml"
     Copy-Item -Path $autounattendXmlPath -Destination $destinationPath -Force
 } else {
-    Write-Warning "Autounattend.xml not found at $autounattendXmlPath"
+    Write-Status 'warn' "Autounattend.xml not found at $autounattendXmlPath" -Color Yellow
     Write-Log -msg "Warning: Autounattend.xml not found at $autounattendXmlPath"
 }
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "OOBE and autounattend configured" -Color Gray
 
 # Prevents Dev Home Installation
-Write-Host -NoNewline ("  Disabling useless junks".PadRight($statusColumn))
 Write-Log -msg "Disabling DevHomeUpdate, OutlookUpdate, ChatAutoInstall"
 reg delete "HKLM\zSOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\DevHomeUpdate" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\DevHomeUpdate" /v "workCompleted" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
@@ -2055,10 +2112,9 @@ reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestra
 reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Communications" /v "ConfigureChatAutoInstall" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 reg add "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" /v "ChatIcon" /t REG_DWORD /d "3" /f 2>&1 | Write-Log
 reg add "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "TaskbarMn" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Dev Home, Outlook, and Chat auto-install disabled" -Color Gray
 
 # Disable Scheduled Tasks
-Write-Host -NoNewline ("  Disabling Scheduled Tasks".PadRight($statusColumn))
 Write-Log -msg "Disabling Scheduled Tasks"
 $win24H2 = (Get-ItemProperty -Path 'Registry::HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name DisplayVersion -ErrorAction SilentlyContinue).DisplayVersion -eq '24H2'
 if ($win24H2) {
@@ -2093,12 +2149,11 @@ reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCach
 reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program\KernelCeipTask" /f 2>&1 | Write-Log
 reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip" /f 2>&1 | Write-Log
 reg delete "HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Windows\Customer Experience Improvement Program" /f 2>&1 | Write-Log
-Write-Host "[DONE]" -ForegroundColor Green
+Write-Status 'ok' "Telemetry scheduled tasks removed" -Color Gray
 
 # Disable TPM CHeck
 if ($DoTPMBypass) {
-    Write-Host ("`n[INFO] Disabling TPM Check...") -ForegroundColor Cyan
-    Write-Host ("  This may take some time") -ForegroundColor DarkGray
+    Write-Status '..' "Applying TPM bypass..." -Color DarkGray
     Write-Log -msg "Disabling TPM Check"
     reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassTPMCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
     reg add "HKLM\zSYSTEM\Setup\LabConfig" /v "BypassSecureBootCheck" /t REG_DWORD /d "1" /f 2>&1 | Write-Log
@@ -2135,7 +2190,7 @@ else {
 # Bring back user folders
 if ($buildNumber -ge 22000) {
     if ($DoUserFoldersEnable) {
-        Write-Host ("`n[INFO] Restoring User Folders...") -ForegroundColor Cyan
+        Write-Status '..' "Restoring user folders..." -Color DarkGray
 
         reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}" /f 2>&1 | Write-Log
         reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{d3162b92-9365-467a-956b-92703aca08af}" /f 2>&1 | Write-Log
@@ -2158,14 +2213,14 @@ if ($buildNumber -ge 22000) {
         reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{24ad3ad4-a569-4530-98e1-ab02f9417aa8}" /v "HiddenByDefault" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
         reg add "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{f86fa3ab-70d2-4fc7-9c99-fcbf05467f3a}" /v "HiddenByDefault" /t REG_DWORD /d "0" /f 2>&1 | Write-Log
 
-        Write-Host ("[OK] User Folders Restored") -ForegroundColor Green
+        Write-Status 'ok' "User folders restored" -Color Gray
         Write-Log -msg "User folders restored successfully"
     } else {
         Write-Log -msg "User folders restoration cancelled"
     }
 }
 
-Write-Host ("`n[INFO] Unloading Registry...") -ForegroundColor Cyan
+Write-Status '..' "Unloading registry hives..." -Color DarkGray
 Write-Log -msg "Unloading registry"
 [GC]::Collect()
 [GC]::WaitForPendingFinalizers()
@@ -2174,7 +2229,7 @@ reg unload HKLM\zDEFAULT 2>&1 | Write-Log
 reg unload HKLM\zNTUSER 2>&1 | Write-Log
 reg unload HKLM\zSOFTWARE 2>&1 | Write-Log
 reg unload HKLM\zSYSTEM 2>&1 | Write-Log
-Write-Host ("[OK] Success") -ForegroundColor Green
+Write-Status 'ok' "Registry unloaded" -Color Gray
 
 # Ensure parallel boot.wim servicing finished before driver integration or cleanup
 if ($script:bootJob) {
@@ -2185,17 +2240,19 @@ if ($script:bootJob) {
             foreach ($line in $jobRes.Logs) { Write-Log -msg $line }
         }
         if ($jobRes -and $jobRes.Ok) {
-            Write-Host ("[OK] boot.wim: $($jobRes.Status)") -ForegroundColor Green
+            Write-Status 'ok' "boot.wim: $($jobRes.Status)" -Color Gray
             Write-Log -msg "Successfully modified boot.wim ($($jobRes.Status))"
             if ($jobRes.DismLog -and (Test-Path -Path $jobRes.DismLog)) {
                 Remove-Item -Path $jobRes.DismLog -Force -ErrorAction SilentlyContinue 2>&1 | Write-Log
             }
         }
         else {
+            Write-Status 'fail' "boot.wim update failed (check log)" -Color Red
             Write-Log -msg "Failed to modify boot.wim: $(if ($jobRes) { $jobRes.Error } else { 'no job result' })"
         }
     }
     catch {
+        Write-Status 'fail' "boot.wim job failed (check log)" -Color Red
         Write-Log -msg "Failed to complete boot.wim job: $_"
     }
     finally {
@@ -2206,8 +2263,7 @@ if ($script:bootJob) {
 
 # Integrate Intel RST/VMD Drivers
 if ($DoDriverIntegrate) {
-    Write-Host ("`n[INFO] Integrating Intel RST/VMD Drivers...") -ForegroundColor Cyan
-    Write-Host ("  This may take some time") -ForegroundColor DarkGray
+    Write-Status 'step' "Intel RST/VMD Drivers" -Color White
     Write-Log -msg "Starting Intel RST/VMD driver integration"
 
     Test-InternetConnection | Out-Null
@@ -2223,13 +2279,13 @@ if ($DoDriverIntegrate) {
         New-Item -ItemType Directory -Path $driverExtractPath -Force 2>&1 | Write-Log
 
         # Download drivers
-        Write-Host "  - Downloading drivers..."  -ForegroundColor DarkGray
+        Write-Status '..' "Downloading drivers..." -Color DarkGray
         $ProgressPreference = 'SilentlyContinue'
         try {
             Invoke-WebRequest -Uri $DriverURL -OutFile $driverZipPath -UseBasicParsing -ErrorAction Stop
         }
         catch {
-            Write-Host "Failed to download drivers" -ForegroundColor Red
+            Write-Status 'fail' "Failed to download drivers" -Color Red
             throw "Driver download failed: $_"
         }
         finally {
@@ -2238,18 +2294,18 @@ if ($DoDriverIntegrate) {
 
         # Verify download
         if (-not (Test-Path $driverZipPath)) {
-            Write-Host "Driver download failed - file not found" -ForegroundColor Red
+            Write-Status 'fail' "Driver archive not found" -Color Red
             throw "Driver zip file not found at: $driverZipPath"
         }
         Write-Log -msg "Drivers downloaded to $driverZipPath"
 
         # Extract drivers
-        Write-Host "  - Extracting drivers..." -ForegroundColor DarkGray
+        Write-Status '..' "Extracting drivers..." -Color DarkGray
         try {
             Expand-Archive -Path $driverZipPath -DestinationPath $driverExtractPath -Force -ErrorAction Stop
         }
         catch {
-            Write-Host "Failed to extract drivers" -ForegroundColor Red
+            Write-Status 'fail' "Failed to extract drivers" -Color Red
             throw "Driver extraction failed: $_"
         }
         Write-Log -msg "Drivers extracted to $driverExtractPath"
@@ -2257,18 +2313,18 @@ if ($DoDriverIntegrate) {
         # Get and verify driver path
         $driverSourcePath = Join-Path $driverExtractPath "Windows-ISO-Debloater-main\Drivers"
         if (-not (Test-Path $driverSourcePath)) {
-            Write-Host "Driver folder not found in extracted files" -ForegroundColor Red
+            Write-Status 'fail' "Driver folder missing in archive" -Color Red
             throw "Driver folder not found at: $driverSourcePath"
         }
         Write-Log -msg "Driver source path verified: $driverSourcePath"
 
         # Add drivers to install.wim
-        Write-Host "  - Adding drivers to install.wim..." -ForegroundColor DarkGray
+        Write-Status '..' "Adding drivers to install.wim..." -Color DarkGray
         Invoke-DismFailsafe { Add-WindowsDriver -Path $installMountDir -Driver $driverSourcePath -Recurse -ForceUnsigned -ErrorAction Stop } { & dism.exe "/image:$installMountDir" /Add-Driver "/driver:$driverSourcePath" /recurse /ForceUnsigned }
         Write-Log -msg "Drivers added to install.wim"
 
         # Add drivers to boot.wim
-        Write-Host "  - Adding drivers to boot.wim..." -ForegroundColor DarkGray
+        Write-Status '..' "Adding drivers to boot.wim..." -Color DarkGray
         $bootWimPath = Join-Path $destinationPath "sources\boot.wim"
         $bootMountDir = "$env:SystemDrive\WIDTemp\mountdir\bootWIM"
         $bootSysHive = Join-Path $bootMountDir "Windows\System32\config\SYSTEM"
@@ -2297,11 +2353,11 @@ if ($DoDriverIntegrate) {
 
         Write-Log -msg "Drivers added to boot.wim"
 
-        Write-Host ("[OK] Driver integration completed") -ForegroundColor Green
+        Write-Status 'ok' "Drivers integrated" -Color Gray
         Write-Log -msg "Driver integration completed"
     }
     catch {
-        Write-Host "Driver integration failed - skipping" -ForegroundColor Red
+        Write-Status 'warn' "Driver integration failed; skipped" -Color Yellow
         Write-Log -msg "Driver integration failed: $_"
     }
     finally {
@@ -2313,7 +2369,8 @@ else {
 }
 
 # Unmounting and cleaning up the image
-Write-Host ("`n[INFO] Cleaning up image...") -ForegroundColor Cyan
+Write-Status 'step' "Finalize Image" -Color White
+Write-Status '..' "Cleaning component store..." -Color DarkGray
 Write-Log -msg "Cleaning up image"
 Invoke-DismFailsafe {
     $repairCmd = Get-Command Repair-WindowsImage -ErrorAction SilentlyContinue
@@ -2324,20 +2381,20 @@ Invoke-DismFailsafe {
     }
 } {& dism.exe "/image:$installMountDir" /Cleanup-Image /StartComponentCleanup /ResetBase}
 
-Write-Host ("`n[INFO] Unmounting and Exporting image...") -ForegroundColor Cyan
+Write-Status '..' "Unmounting and committing install.wim..." -Color DarkGray
 Write-Log -msg "Unmounting image"
 try {
     Invoke-DismFailsafe { Dismount-WindowsImage -Path $installMountDir -Save -ErrorAction Stop } { & dism.exe /unmount-image "/mountdir:$installMountDir" /commit }
     if (Test-Path -Path (Join-Path $installMountDir "Windows")) {
         throw "Image is still mounted at $installMountDir"
     }
+    Write-Status 'ok' "Image committed and unmounted" -Color Gray
     Write-Log -msg "Image unmounted successfully"
 }
 catch {
-    Write-Host "`n`nFailed to Unmount the Image. Check Logs for more info." -ForegroundColor Red
-    Write-Host "Close all the Folders opened in the mountdir to complete the Script."
-    Write-Host "Run the following code in Powershell(as admin) to unmount the broken image: "
-    Write-Host "Dismount-WindowsImage -Path $installMountDir -Discard" -ForegroundColor Yellow
+    Write-Status 'fail' "Failed to unmount image (check log)" -Color Red
+    Write-Status 'info' "Close open folders in $installMountDir, then run:" -Color DarkGray
+    Write-Status 'info' "Dismount-WindowsImage -Path $installMountDir -Discard" -Color Yellow
     Write-Log -msg "Failed to unmount image: $_"
     Pause
     Exit
@@ -2349,38 +2406,38 @@ $destImageName = if ($selectedImage.ImageName -and $selectedImage.ImageName -ne 
 $exportSuccess = $false
 
 if ($DoESDConvert) {
-    Write-Host ("`n[INFO] Compressing image to esd...") -ForegroundColor Cyan
+    Write-Status '..' "Compressing image (recovery)..." -Color DarkGray
     Write-Log -msg "Compressing image to esd"
     try {
         $process = Start-Process -FilePath "dism.exe" -ArgumentList "/Export-Image /SourceImageFile:`"$destinationPath\sources\install.wim`" /SourceIndex:$sourceIndex /DestinationImageFile:`"$tempWimPath`" /DestinationName:`"$destImageName`" /Compress:Recovery /CheckIntegrity" -Wait -NoNewWindow -PassThru
         if ($process.ExitCode -eq 0 -and (Test-Path $tempWimPath)) {
             $exportSuccess = $true
-            Write-Host ("[OK] Compression completed") -ForegroundColor Green
+            Write-Status 'ok' "Compression completed" -Color Gray
             Write-Log -msg "Compression completed"
         } else {
-            Write-Host "Compression failed with exit code: $($process.ExitCode)" -ForegroundColor Red
+            Write-Status 'fail' "Compression failed (exit $($process.ExitCode))" -Color Red
             Write-Log -msg "Compression failed with exit code: $($process.ExitCode)"
         }
     } catch {
-        Write-Host "Compression failed with error: $_" -ForegroundColor Red
+        Write-Status 'fail' "Compression failed: $_" -Color Red
         Write-Log -msg "Compression failed with error: $_"
     }
 }
 else {
-    Write-Host ("`n[INFO] Exporting image to wim...") -ForegroundColor Cyan
+    Write-Status '..' "Exporting install.wim..." -Color DarkGray
     Write-Log -msg "Exporting image to wim"
     try {
         Invoke-DismFailsafe {Export-WindowsImage -SourceImagePath "$destinationPath\sources\install.wim" -SourceIndex $sourceIndex -DestinationImagePath $tempWimPath -DestinationName $destImageName -CompressionType Maximum -CheckIntegrity} {& dism.exe /Export-Image "/SourceImageFile:$destinationPath\sources\install.wim" "/SourceIndex:$sourceIndex" "/DestinationImageFile:$tempWimPath" "/DestinationName:$destImageName" /compress:max /CheckIntegrity}
         if (Test-Path $tempWimPath) {
             $exportSuccess = $true
-            Write-Host ("[OK] Export completed successfully") -ForegroundColor Green
+            Write-Status 'ok' "Export completed" -Color Gray
             Write-Log -msg "Export completed successfully"
         } else {
-            Write-Host "Export failed - temp WIM not found" -ForegroundColor Red
+            Write-Status 'fail' "Export failed - temp WIM not found" -Color Red
             Write-Log -msg "Export failed - temp WIM not found"
         }
     } catch {
-        Write-Host "Export failed with error: $_" -ForegroundColor Red
+        Write-Status 'fail' "Export failed: $_" -Color Red
         Write-Log -msg "Export failed with error: $_"
     }
 }
@@ -2392,13 +2449,13 @@ if ($exportSuccess) {
         Write-Log -msg "WIM file successfully replaced"
     }
     catch {
-        Write-Host "Error: Unable to replace install.wim. Check logs for details." -ForegroundColor Red
+        Write-Status 'fail' "Unable to replace install.wim (check log)" -Color Red
         Write-Log -msg "Failed to replace install.wim: $_"
         Pause
         Exit
     }
 } else {
-    Write-Host "Error: Unable to export modified WIM file. Check logs for details." -ForegroundColor Red
+    Write-Status 'fail' "Unable to export modified WIM (check log)" -Color Red
     Write-Log -msg "WIM export failed, original WIM file preserved"
     Pause
     Exit
@@ -2411,7 +2468,7 @@ if (-not $DoESDConvert) {
         Ensure-WimImageMetadata -WimPath "$destinationPath\sources\install.wim" -ImageIndex 1 -FallbackName $destImageName | Out-Null
     }
     catch {
-        Write-Warning "Failed to verify/update WIM XML metadata: $_"
+        Write-Status 'warn' "WIM metadata check failed: $_" -Color Yellow
         Write-Log -msg "Warning: Ensure-WimImageMetadata failed: $_"
     }
 }
@@ -2420,7 +2477,7 @@ if (-not $DoESDConvert) {
 try {
     $wimPath = Get-WindowsImage -ImagePath "$destinationPath\sources\install.wim" -ErrorAction Stop
     if ($wimPath) {
-        Write-Host ("[OK] WIM file validation successful: $($wimPath.Count) images found") -ForegroundColor Green
+        Write-Status 'ok' "WIM validated ($($wimPath.Count) image)" -Color Gray
         Write-Log -msg "WIM validation passed: $($wimPath.Count) images found"
 
         # Force a filesystem sync to ensure all changes are written to disk
@@ -2428,11 +2485,11 @@ try {
         # Add a small delay to ensure file operations are complete
         Start-Sleep -Seconds 3
     } else {
-        Write-Warning "WIM file validation returned no images"
+        Write-Status 'warn' "WIM validation returned no images" -Color Yellow
         Write-Log -msg "WIM validation warning: No images returned"
     }
 } catch {
-    Write-Host "Error: WIM file validation failed - $($_)" -ForegroundColor Red
+    Write-Status 'fail' "WIM validation failed: $_" -Color Red
     Write-Log -msg "WIM validation failed: $_"
 }
 
@@ -2451,12 +2508,14 @@ if ($outputISO) {
     $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
 } else {
     do {
-        $ISOFileName = Read-Host -Prompt "`nEnter the name for the ISO file (without extension)"
+        Write-Host ""
+        Write-Status '?' "Enter the name for the ISO file (without extension): " -NoNewline
+        $ISOFileName = Read-Host
 
         # Remove invalid characters
         $ISOFileName = ($ISOFileName -replace '[<>:"/\\|?*\x00-\x1F\s]', '').Trim()
         if ([string]::IsNullOrWhiteSpace($ISOFileName)) {
-            Write-Warning "Filename is empty or invalid. Please enter a valid name."
+            Write-Status 'warn' "Filename is empty or invalid." -Color Yellow
         }
     } while ([string]::IsNullOrWhiteSpace($ISOFileName))
 }
@@ -2466,8 +2525,7 @@ Write-Log -msg "ISO file name set to: $ISOFileName.iso"
 if ($DoUseOscdimg) {
     if (-not (Test-Path -Path $Oscdimg)) {
         Write-Log -msg "Oscdimg.exe not found at '$Oscdimg'"
-        Write-Host "`nOscdimg.exe not found at '$Oscdimg'." -ForegroundColor Red
-        Write-Host "`nTrying to Download oscdimg.exe..." -ForegroundColor Cyan
+        Write-Status 'warn' "oscdimg.exe not found; downloading..." -Color Yellow
 
         Test-InternetConnection | Out-Null
 
@@ -2500,7 +2558,7 @@ if ($DoUseOscdimg) {
 
             if (Test-Path $ExtractedFilePath) {
                 Move-Item -Path $ExtractedFilePath -Destination $FinalFilePath -Force 2>&1 | Write-Log
-                Write-Host "Oscdimg.exe downloaded successfully" -ForegroundColor Green
+                Write-Status 'ok' "oscdimg.exe downloaded" -Color Gray
                 Write-Log -msg "Oscdimg.exe successfully placed in: $OscdimgPath"
             }
             else {
@@ -2508,7 +2566,7 @@ if ($DoUseOscdimg) {
             }
         }
         else {
-            Write-Host "Error: Failed to download Oscdimg.exe" -ForegroundColor Red
+            Write-Status 'fail' "Failed to download oscdimg.exe" -Color Red
             Write-Log -msg "Failed to resolve ADK download link. HTTP Status: $($RedirectResponse.StatusCode)"
             Remove-TempFiles
             Pause
@@ -2517,7 +2575,8 @@ if ($DoUseOscdimg) {
     }
 
     # Generate ISO
-    Write-Host ("`n[INFO] Generating ISO...") -ForegroundColor Cyan
+    Write-Status 'step' "Build ISO" -Color White
+    Write-Status '..' "Generating $ISOFileName.iso with oscdimg..." -Color DarkGray
     Write-Log -msg "Generating ISO using OSCDIMG"
     try {
         $etfsbootPath = "$destinationPath\boot\etfsboot.com"
@@ -2541,10 +2600,10 @@ if ($DoUseOscdimg) {
         $oscdimgProcess = Start-Process -FilePath "$Oscdimg" -ArgumentList $oscdimgArgs -PassThru -Wait -NoNewWindow
 
         if ($oscdimgProcess.ExitCode -eq 0) {
-            Write-Host ("[OK] ISO creation successful") -ForegroundColor Green
+            Write-Status 'ok' "ISO built" -Color Gray
             Write-Log -msg "ISO successfully created with exit code 0"
         } else {
-            Write-Warning "ISO creation finished with errors"
+            Write-Status 'warn' "oscdimg exited with code $($oscdimgProcess.ExitCode)" -Color Yellow
             Write-Log -msg "OSCDIMG exited with code: $($oscdimgProcess.ExitCode)"
         }
     }
@@ -2553,7 +2612,8 @@ if ($DoUseOscdimg) {
     }
 }
 else {
-    Write-Host "`n[INFO] Preparing ISO creation..." -ForegroundColor Cyan
+    Write-Status 'step' "Build ISO" -Color White
+    Write-Status '..' "Preparing $ISOFileName.iso (IMAPI2)..." -Color DarkGray
     Write-Log -msg "Preparing ISO creation"
 
     # ISOWriter class
@@ -2606,7 +2666,7 @@ else {
         $FSImage.Root.AddTree($destinationPath, $false)
         $FSImage.BootImageOptions = $bootOptions
 
-        Write-Host "[INFO] Generating ISO..." -ForegroundColor Cyan
+        Write-Status '..' "Writing $ISOFileName.iso..." -Color DarkGray
         Write-Log -msg "Generating ISO using ISOWriter"
         $resultImage = $FSImage.CreateResultImage()
         $comObjects += $resultImage
@@ -2628,7 +2688,7 @@ else {
         }
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
-        Write-Host "[OK] ISO creation successful" -ForegroundColor Green
+        Write-Status 'ok' "ISO built" -Color Gray
     }
 }
 
@@ -2644,20 +2704,23 @@ if (Test-Path -Path $ISOFile) {
         Dismount-DiskImage -ImagePath "$ISOFile" 2>&1 | Write-Log
 
         if ($missingFiles) {
-            Write-Host "`nError: Created ISO is missing critical files" -ForegroundColor Red
+            Write-Status 'fail' "Created ISO is missing critical files" -Color Red
             Write-Log -msg "ISO verification failed - missing files: $($missingFiles -join ', ')"
         }
         else {
-            Write-Host "`nScript Completed. Can find the ISO in `"$scriptDirectory`"" -ForegroundColor Green
+            $isoSizeGB = [Math]::Round(((Get-Item $ISOFile).Length / 1GB), 2)
+            Write-Status 'step' "Complete" -Color White
+            Write-Status 'ok' "$ISOFile  ($isoSizeGB GB)" -Color Green
+            Write-Status 'skip' "Log: $logFilePath" -Color DarkGray
             Write-Log -msg "ISO verification successful"
         }
     }
     catch {
-        Write-Warning "`nUnable to verify ISO integrity"
+        Write-Status 'warn' "Unable to verify ISO integrity" -Color Yellow
         Write-Log -msg "Failed to verify ISO: $_"
     }
 } else {
-    Write-Host "`nError: ISO file wasn't created" -ForegroundColor Red
+    Write-Status 'fail' "ISO file was not created" -Color Red
     Write-Log -msg "ISO file wasn't created"
 }
 

@@ -20,7 +20,7 @@ An easy-to-use and customizable PowerShell script designed to optimize and deblo
 The script has been thoroughly tested with:
 
 - **Windows 10**: Version 22H2 (Build 19045.3757)
-- **Windows 11**: Version 24H2 (Build 26100.1742)
+- **Windows 11**: Version 26H2 (Build 26300.9457)
 
 ⚠️ **Note**: The script should work with other Windows 10/11 versions as well.
 
